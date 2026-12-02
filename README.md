@@ -8,8 +8,7 @@ apply, run, test and publish.
 You need two things from Calon before you start. They are in your welcome note:
 
 - your **tenant id**, and the values for the `backbone connect` command;
-- where to install the **Backbone command line** from (`<CLI source>` below), and the
-  address of the Backbone web app you sign in on.
+- the address of the Backbone web app you sign in on.
 
 Nobody sends you a token and you never type or paste one: you sign in through your
 browser, and your computer's credential store keeps the sign-in.
@@ -55,11 +54,11 @@ gh auth setup-git
 
 ## 2. Install the Backbone command line
 
-The same in zsh and PowerShell. Put the source from your welcome note in place of
-`<CLI source>`:
+The command line lives in this repository's `backbone-cli` folder. Install it from there,
+the same in zsh and PowerShell (keep the quotes):
 
 ```
-uv tool install <CLI source>
+uv tool install "git+https://github.com/Calon-Analytics/backbone-plugin#subdirectory=backbone-cli"
 backbone --help
 ```
 
@@ -162,6 +161,20 @@ Inside Claude Code, in this order (`<tid>` is your tenant id):
 `/backbone-plugin:backbone <tid>` shows where your tenant stands and proposes the next step.
 Each step that changes Snowflake asks you to confirm it first, and PROD is never touched.
 
+### When Backbone can't do something
+
+Tell Calon from inside Claude Code:
+
+```
+/backbone-plugin:backbone-report <tid>
+/backbone-plugin:backbone-report <tid> status
+```
+
+The first asks what you were trying to do and sends a report with what Calon needs to act
+on it: your organisation, where your tenant stands, and the last error. It never sends a
+key, a password or any of your data's values. The second lists your organisation's reports
+and where each stands. Your organisation can send 10 reports a day.
+
 ### On a training account
 
 Cortex AI functions, Cortex Analyst tools and Copilot are not available on a training
@@ -175,6 +188,7 @@ Claude Code with SQL.
 .claude-plugin/marketplace.json   the marketplace "backbone", which lists this plugin
 commands/<name>.md            one file per slash command
 skills/<name>/SKILL.md        one folder per skill
+backbone-cli/                 the Backbone command line (`backbone`), installed with uv
 ```
 
 Installed, every command and skill is named under the plugin, `backbone-plugin:<name>`, and

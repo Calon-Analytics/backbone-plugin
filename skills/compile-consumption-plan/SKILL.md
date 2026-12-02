@@ -1386,6 +1386,79 @@ of one source. The other source's rows then carry NULL, and
 - **A-B1** (`P6/A-B1`, advisory): the product borrows but lists no fact, so the
   columns reach only the union.
 
+#### An ordered state over an event log (BB-1482, ADR-0031 Amendment 32 (DRAFT, 2026-11-24))
+
+Some questions are about the **order** of a parent's events, not their totals:
+"is this subscription stopped after this event", where churn events stop it and
+recovery events restart it. Those events are rows of different grains, so a grain
+`sequence:` or `running_count:` cannot see them together; the event log can. Propose
+`sequence:` when the brief needs the events of one parent in a fixed order, and
+`state:` when it needs a yes/no that some events switch on and others switch off.
+Declare both on the event log's product, beside `parents:`:
+
+```yaml
+products:
+  - name: subscription_events
+    members:
+      - {name: churn,    grain: bv_sat_subscriptionchurn_ecommerce}
+      - {name: recovery, grain: bv_sat_subscriptionrecovery_ecommerce}
+    member_discriminator: event_type
+    parents:
+      - entity: subscription
+    sequence:                       # → event_sequence, 1, 2, 3 … per subscription
+      order_by: [event_at, event_class_priority, event_source_id]
+    state:                          # → is_stopped, is_stopped_before and the
+      name: is_stopped              #   _set_transition / _clear_transition flags
+      set_when:   {column: is_churn,    operator: '=', value: true}
+      clear_when: {column: is_recovery, operator: '=', value: true}
+    facts: []
+    time_policy:
+      primary_date: event_at
+      display_name: Event At
+      semantics: unspecified
+      dates: [event_at]
+```
+
+- **`sequence`** numbers each row within its parent (`event_sequence`), in the order
+  of `order_by`: each attribute ascending, NULLs last. The **tie priority** is simply a
+  later attribute of the list: two events at the same `event_at` are ordered by
+  `event_class_priority` (author it so the event that should count first has the lower
+  value), then by `event_source_id`. The member and the row's own key break any
+  remaining tie, so the order is total. `parent` names the parent to number within; it
+  may be left out when the log declares one parent. A row with no parent key keeps its
+  place in the log with no sequence and no state.
+- **`state`** is read in that order. A row meeting `set_when` sets it (1); a row
+  meeting `clear_when` clears it (0); any other row keeps it; a row meeting both sets
+  it. Each condition is one `{column, operator, value|values}` condition (the fact
+  filter's grammar) or a list of them, all of which must hold. Each row carries four
+  columns: `<name>` (the state after the row), `<name>_before` (the state before it, 0
+  on the parent's first row), `<name>_set_transition` (set while not set) and
+  `<name>_clear_transition` (cleared while set). A parent no row has set reads 0.
+- **The churn and recovery example.** For one subscription whose events in order are
+  churn, churn, recovery, recovery, churn, `is_stopped` reads 1, 1, 0, 0, 1 and
+  `is_stopped_before` 0, 1, 1, 0, 0. The set transitions are rows 1 and 5 and the clear
+  transition row 3: the second churn stops a subscription already stopped, and the
+  second recovery restarts one already running, so neither is a transition.
+- **Every column on every member.** Every `order_by` and condition column must be a
+  defined attribute of **every** member's grain, even where it is constant on that
+  member (`is_churn: false` on the recovery grain). A column only some members carry is
+  NULL on the others and would order or test nothing.
+- **Write values bare.** `value: true`, `value: stopped`; never `value: "'stopped'"`
+  (refused: the quotes would become part of the value).
+
+**What refuses it (rule D25, `P6/D25`, blocking; plan read, ledger write, ledger read,
+and the union build re-checks it):** `sequence` or `state` on a product that is not an
+event log (no `members:` or no `parents:`) or beside `allocations:`; `state` without
+`sequence`; a key other than `parent` / `order_by` or `name` / `set_when` /
+`clear_when` (named); a `parent` that is not a declared parent, or none on a log with
+several; an empty `order_by`, more than 8 names or a name twice; more than 8
+conditions; a name that is not a lowercase identifier; an operator off the filter's
+list; a quote-wrapped value, a brace, a non-finite number or a very wide integer; **a
+column one member lacks** (the finding names the member and the column — add the
+attribute to that member's grain); a derived column that is already a column of the log or reserved (`event_sequence`,
+`ldts`, `ledts`, `record_source`, a name starting `hk_` or `bk__`)
+(rename the state).
+
 #### Allocation: a parent's value split across its rows (kanban #1052, ADR-0031 Amendment 15)
 
 A value is often recorded against a parent but read against its children: a
@@ -2304,9 +2377,12 @@ Field semantics (CONTEXT.md → Grain, Defined attribute, Consumption ledger):
   `forward_read: <name>` with `of:` (kanban #1174, ADR-0031 Amendment 27,
   step 4.3.7 item 17) is the eighth: it reads one defined attribute of
   another grain across this row's own many-to-one edge, through one of that
-  source's `forward_reads`, and takes nothing else but its `source`. Exactly
-  one of `column`, `formula`, `rollup`, `lookup`, `reference`, `sequence`,
-  `label` and `forward_read`.
+  source's `forward_reads`, and takes nothing else but its `source`. A
+  `running_count:` (BB-1481, step 4.3.7 item 18) is the ninth: the count of
+  the group's rows up to this one that meet a condition, which sets nothing
+  else but its `source`. Exactly one of `column`, `formula`, `rollup`,
+  `lookup`, `reference`, `sequence`, `label`, `forward_read` and
+  `running_count`.
 - `instances[]` — a grain renders as ≥ 1 BV satellite; each instance names
   the subset of sources it UNIONs, in order.
 - `facts[].grain` — an instance id. A fact **projects** a grain instance; it
@@ -2485,6 +2561,9 @@ Never assume the literal `tenant_settings`; ask the backend with
      `truncated: true`. A cut result is never complete: narrow the read where
      the step says how; otherwise say what was cut, and treat what is missing
      as unchecked, never as absent.
+     An entity a tenant context reports as shortened (under
+     `truncation.sections.entities`) has unknown detail, not none: never read
+     its missing satellites, foreign keys or references as absent (BB-1430).
    - *Refusals name a file.* A 422 `unrenderable_tenant_config` or
      `plan_unparseable` names a file and a field. Report both verbatim and
      STOP; never retry the same call unchanged.
@@ -2649,9 +2728,14 @@ Do not invent. The Socratic loop below asks what nothing can infer.
 ### 4. Grain walk — one grain at a time
 
 **On hosted:** a binding's ledger is `backbone_list_ledgers(tenant_id, source,
-entity, expand=true)`; a satellite's columns with `sample_values` are
+entity, expand=true)`; a satellite's columns are
 `backbone_get_hashdiff_columns(tenant_id, domain, source, source_model,
-hashdiff)`; an entity's attributes are
+hashdiff)`, which on hosted returns no profile statistics and no `sample_values`
+(a hosted estate keeps no profile cache, BB-1447); for the values a column
+holds, profile its source table with `backbone_profile_table(tenant_id,
+schema_name, table_name, persist=false)`, which writes nothing and returns up to
+five sample values per column (taken from the first sampled rows, so not every
+distinct value) with its null and unique shares; an entity's attributes are
 `backbone_get_concept_attributes(tenant_id, concept)`; an inline mint is
 `backbone_create_concept_attribute(tenant_id, concept, name, display_name, type,
 description, authored_by="analyst-inline")`; a source's zone is read from
@@ -2673,9 +2757,12 @@ entity's hub. For each, ask *"does this source contribute rows to this
 grain?"* and, if so, *"which rows?"* — that is the `filters[]` decision. A
 filter is a design ruling (e.g. one warehouse source also carries orders that
 another source already reports — exclude them by channel), so quote the
-distinct values the column actually holds (Business Contexts
-`/columns/with-profiles` returns `sample_values`) before asking. Only `!=` and
-`NOT IN` are allowed: ghost rows must survive for the PIT join.
+values the column actually holds before asking: locally, Business Contexts
+`/columns/with-profiles` returns `sample_values`; on hosted it returns none, so
+use step 4's `backbone_profile_table(persist=false)`. Either way these are
+samples, not every distinct value: when the ruling depends on the full set, ask
+the operator to confirm it. Only `!=` and `NOT IN` are allowed: ghost rows must
+survive for the PIT join.
 
 Also list, from the frozen vault contract, any satellite whose `attached_to`
 names this source's owner binding's table (ADR 0040) — a same-key sibling
@@ -2770,6 +2857,53 @@ dimension and date the questions need:
    - **Never write `time_zone` in the plan.** The zone is derived from the
      registration at apply, not declared; a plan expression carrying
      `time_zone:` is refused (**Z1**).
+   - **A reporting time zone on a UTC-registered source (BB-1484).** A
+     source registered in `UTC` stamps UTC instants and has no store zone,
+     so its dates are plain UTC days. When the business reports on a local
+     calendar day, declare that zone **once, at the plan's top level**:
+     `reporting_time_zone: Europe/London` (an IANA name spelled exactly as
+     the zone database spells it; a fixed offset, an abbreviation or a
+     different spelling is refused, **Z1**). A `formula:` date on a
+     UTC-registered source may then convert into exactly that zone, and
+     apply accepts it. Spell it by the column's type, as Snowflake needs:
+     - `TIMESTAMP_TZ` column: `TO_DATE(CONVERT_TIMEZONE('Europe/London', <col>))`;
+     - `TIMESTAMP_NTZ` column: `TO_DATE(CONVERT_TIMEZONE('UTC', 'Europe/London', <col>))`.
+       The three-argument form refuses a `TIMESTAMP_TZ`, and the
+       two-argument form over NTZ reads the session's zone, so it shifts days.
+
+     Each zone must be one string literal. A zone built from an expression,
+     a cast or a column (`'Europe/London' || x`) is refused (**Z5**). The
+     zone check also refuses a formula it cannot read (**Z5**, unreadable):
+     one that mentions `CONVERT_TIMEZONE` and also uses a comment, a
+     backslash escape, a `$$` string or a quoted function name, or one over
+     20,000 characters. Write conversions with plain string literals.
+     A conversion into any other zone is still **Z5** (blocking), and the
+     reporting zone does not apply to a source registered in a store's own
+     zone: that store reports in its zone, so bind its column. Use it only
+     when the brief names a reporting day that is not the source's: for
+     example, *"23:30 UTC on 30 June counts as 1 July"*. The declaration is
+     never rendered, so declaring it changes no SQL on its own. The plan
+     check reports each formula date on a UTC-registered source that
+     converts to no zone as **Z5** info (non-blocking): it is a plain UTC
+     day. Show that reading to the operator, and do not ask for a zone
+     unless the brief needs a local day.
+   - **Other zone-shifting constructs (BB-1494).** A formula date also
+     changes zone through `TO_TIMESTAMP_LTZ`, `TO_TIMESTAMP_TZ` (and their
+     `TRY_` and `_FROM_PARTS` forms) and a cast to either type:
+     `::TIMESTAMP_LTZ`, `CAST(<col> AS TIMESTAMP_LTZ)`, `::TIMESTAMP_TZ`, or
+     an alias such as `TIMESTAMPLTZ` or `TIMESTAMP WITH LOCAL TIME ZONE`. A
+     `TIMESTAMP_LTZ` value is in the session's `TIMEZONE`, so its day
+     follows whichever session runs dbt. A `TIMESTAMP_TZ` value keeps an
+     offset it already carries, but a `TIMESTAMP_NTZ` or text with no
+     offset takes the session's offset. On a zoned source the plan check
+     reports each as **Z5** (advisory) naming the construct, also when it
+     is spelled with a quoted name, `IDENTIFIER('…')` or a comment. Do not
+     write one to change a date's zone: bind the column, or convert
+     explicitly with `CONVERT_TIMEZONE('<zone>', <col>)` over a value that
+     carries its offset. Parsing text that carries its own offset inside
+     that conversion is correct, but still reported. A UDF or a view that
+     converts inside is out of reach: the zone check reads only the
+     formula's text, so never hide a conversion in one.
 7. **A parent's column at a child grain (#975, ADR-0031 Amendment 5).** An
    expression reads **only its own source satellite** — never the parent's,
    and never through a link or a join you write. When a child grain (an order
@@ -2984,7 +3118,9 @@ dimension and date the questions need:
       `via_relationship: <this grain's entity>` follows the from_grain's own
       link, which must carry this grain's key as a foreign key in the frozen
       vault contract (C12 compares hash keys, so a role-qualified key does
-      not match). The from_grain may be a link or uow-link grain, or a **hub
+      not match). A uow link with only one foreign key qualifies: an
+      event entity with one foreign key onto its parent rolls up onto
+      that parent through its one key (BB-1487). The from_grain may be a link or uow-link grain, or a **hub
       grain** (kanban #1174, ADR-0031 Amendment 27 decision 4): a refund
       grain on `refund` rolls up onto a grain on `salesorder` through the
       link the refund's own binding produces for its foreign key to the
@@ -2995,10 +3131,18 @@ dimension and date the questions need:
       build also generates the warn test
       `recon_read_fanout_<integration_id>_<name>`, which lists a from key that
       meets more than one target.
-    - **Same source only.** A roll-up reads its own source's rows; it never
-      takes `grain_source:` (G12 refuses it), because aggregating across
-      sources is where double counting lives. Only a forward read (item 17)
-      crosses sources.
+    - **Across sources, only on a shared hub key (BB-1557).** A roll-up
+      reads its own source's rows unless it names another with
+      `grain_source: <source>`, the keyword a forward read uses (item 17).
+      Only a roll-up over a shared hub key may: `via_parent` or
+      `via_relationship`, never `via_reference` (a line key; G12 refuses
+      it). C12 refuses it unless both sources hash the shared entity (the
+      parent, or this grain's own) with the **same collision code**, and the
+      fix is to declare the same collision code for that entity on both
+      sources in the design plan (`/backbone-plan`), or to roll up a
+      same-source grain. Aggregating across sources is where double counting
+      lives: ask whether the two sources can hold the same rows before you
+      propose it.
     - **One hop per grain.** An order-level question rolls up the order-line
       roll-up grain, never the fulfilment lines across two edges: a grain
       `salesorder_fulfilment` on `salesorder` declares
@@ -3041,8 +3185,9 @@ dimension and date the questions need:
     - **A formula over rolled-up values.** A `formula:` whose `reads:` lists
       roll-up names of the same source reads each rolled-up value by the
       **slug of the attribute** its roll-up expression defines on this grain,
-      and the owner's columns bare. It is evaluated after the roll-ups join,
-      at one level: it may not read another formula attribute. A slug that is
+      and the owner's columns bare. It is evaluated after the roll-ups join.
+      It reads another formula attribute only by listing it in `uses:` (item
+      16, formula on formula), never by name alone. A slug that is
       also an owner or sibling column is refused as ambiguous (C12). The empty
       value (NULL or 0) reaches the formula unchanged, so write the
       `COALESCE` if the business needs one.
@@ -3054,6 +3199,138 @@ dimension and date the questions need:
       that the rolled-up total equals the from rows after `where:`, less the
       orphans' share and the excluded targets' share. Its residual is
       recorded, never blocking.
+    - **Rows that share this row's parent, compared with this row (BB-1480,
+      ADR-0031 Amendment 29, DRAFT).** Some questions ask about the
+      *siblings* of a row: rows of another grain that reference the same
+      parent, counted or picked relative to this row. *"For each subscription
+      stop, how many live orders of that subscription were placed up to the
+      stop, and when was the first order after it?"* No link carries the stop's
+      key, so neither edge above applies. Declare `via_parent: <the entity
+      both grains reference>`, and compare in `where:` with a defined
+      attribute of **this** grain through `this:`:
+
+      ```yaml
+      rollups:
+        - name: orders_to_stop
+          from_grain: order_lifecycle          # a grain on order; each order references its subscription
+          via_parent: subscription             # this grain (subscription stops) references it too
+          where:
+            - {column: order_live, operator: '=', value: 'yes'}                  # a constant, as before
+            - {column: order_created_at, operator: '<=', this: stopped_at}       # this row's own column
+        - name: orders_after_stop
+          from_grain: order_lifecycle
+          via_parent: subscription
+          where:
+            - {column: order_created_at, operator: '>', this: stopped_at}
+        - name: payments_near_stop
+          from_grain: payment_event
+          via_parent: subscription
+          where:
+            - {column: paid_at, within_days: 7, this: stopped_at}               # 7 × 24 h either side
+      ```
+
+      With `orders_to_stop_count` = `COUNT` over `orders_to_stop` and
+      `first_order_after_stop` = `MIN` of `order_created_at` over
+      `orders_after_stop`: a stop at 10:00 with live orders at 09:00, 10:00
+      and 11:00 reads a count of 2 and a first order after it of 11:00. A stop
+      with no such order reads 0 for the count and nothing for the first.
+      - `this:` names a defined attribute of **this** grain that its own row
+        holds on this source: a `column:` or a plain `formula:`. Never a value
+        this grain reads from elsewhere (a roll-up, a forward read, `attached`,
+        `reads`, `uses`, a lookup, a reference, a sequence, a label). G12
+        refuses anything else, and refuses `this:` on any roll-up that is not
+        `via_parent`.
+      - A `this:` condition takes `=`, `<`, `<=`, `>` or `>=`, and no `value`.
+        `within_days: N` (a whole number, no operator) keeps the rows whose
+        attribute is within N days of this row's, **either side**, compared as
+        timestamps: 7 means 7 × 24 hours, so it crosses midnight, and is never
+        a difference in calendar dates. Ask whether a window is meant both
+        ways. For one way, put a comparison beside it: `{column: paid_at,
+        operator: '>=', this: stopped_at}` with `{column: paid_at,
+        within_days: 7, this: stopped_at}` keeps the 7 days after the stop.
+      - **Check the two types.** A window compares two timestamps: a DATE on
+        either side is refused (C12), never cast, so compare dates with an
+        operator. A comparison compares two values of one kind. A timestamp
+        with an offset against one without is an advisory: surface it and ask
+        which zone is meant.
+      - Both grains must reference the parent through a role-less foreign key
+        in the frozen vault contract, on the same key (C12 names the grain
+        that does not, and advises when no contract is frozen). The from_grain
+        is not on the parent itself (read a parent grain forward instead).
+      - A from row counts once for **every** row of this grain that shares
+        its parent, so no conservation test is generated for these roll-ups.
+        The same-source, one-instance and current-state rules above apply.
+      - **One hop on the reading side (BB-1490).** When this grain reaches
+        the parent only through its own parent, name that intermediate
+        parent: *"for each subscription stop, a charge order from the same
+        customer within 7 days"* — the stop references its `subscription`,
+        the subscription references its `party`, and each order references
+        the `party`. Declare the mapping form:
+
+        ```yaml
+        rollups:
+          - name: charges_near_stop
+            from_grain: salesorder_lifecycle     # a grain on SalesOrder; each order references its party
+            via_parent: {entity: party, through: subscription}
+            where:
+              - {column: order_kind, operator: '=', value: 'charge'}
+              - {column: order_created_at, within_days: 7, this: stopped_at}
+        ```
+
+        With a stop T1 on 1 March and T2 on 1 June of one subscription, and
+        a charge order from that subscription's party on 4 March, T1 reads
+        the order and T2 does not. The mapping takes exactly `entity` and
+        `through`, each an exact lower snake case entity slug (no second
+        hop, never `through` equal to `entity`, neither this grain's own
+        entity). Every edge is a role-less foreign key in the frozen vault
+        contract: this grain → `through`, `through` → `entity`, and the
+        from_grain → `entity`, the last two on one key. C12 names each
+        missing edge (`subscription → party`); re-apply the vault for it, or
+        ask for another path. The intermediate parent is read at its latest
+        link row, so a subscription that moved to another party reads its
+        current party only, and the roll-up stays one row per stop. Ask
+        whether that is the customer meant.
+      - **A role key on the from side (BB-1557).** When the from_grain
+        holds its key to the parent in a role (a bundle component names its
+        bundle as `product` in role `bundle`), name the role:
+        `via_parent: {entity: product, role: bundle}`. The mapping takes
+        exactly `entity` and `role` (or `entity` and `through`; never all
+        three). This grain's own key to `entity` is role-less; the
+        from_grain's is the role key the frozen vault contract lists
+        (`hk_product_bundle_h`), and the build joins on that column, whether
+        the role hub is its own hub or shares the base hub's keys. C12 names
+        the key when the contract does not list it; re-apply the vault with
+        the role relationship, or ask for another path. The source must scope
+        `product` and `product_bundle` alike under its one collision code, or
+        the keys never meet and C12 refuses it (fix the source's collision-code
+        declaration). A `COUNT` over it is the exists test ("lines whose
+        product is a bundle").
+
+    - **The value at the earliest or latest row (BB-1485, ADR-0031
+      Amendment 33, DRAFT).** When the question is *"the reason on the first
+      churn"* or *"the status of the latest fulfilment"* (a value of another
+      attribute, not the earliest instant itself), aggregate with `MIN_BY`
+      or `MAX_BY`: `of:` names the value, `by:` the attribute that orders
+      the rows, and an optional `tie_by:` list breaks a tie on `by`, in the
+      order given. All are defined attributes of the from_grain (C12). For
+      example, over a `churns` roll-up of the churns sharing this row's
+      subscription:
+
+      ```yaml
+      - attribute: first_churn_reason
+        category: dimension
+        expressions:
+          - {source: ecommerce, rollup: churns, aggregate: MIN_BY,
+             of: churn_reason, by: churned_at, tie_by: [churn_rank]}
+      ```
+
+      Two churns, reason a at 10:00 and reason b at 09:00: `MIN_BY` reads b
+      and `MAX_BY` reads a. A row with no `by` is never chosen, and a row with
+      no tie value loses the tie. `MAX_BY` breaks a tie by the greatest tie
+      value. Ask what decides two rows at the same instant. If nothing does,
+      Snowflake picks either, so propose a column that is unique within the
+      tie. No rows read nothing (never 0), and the attribute keeps `of`'s
+      category. `of: ldts` is refused here.
 
     Show it that way: *"an order line's first fulfilment date is the MIN
     over its fulfilment lines; 3 fulfilment lines name no loaded order line
@@ -3178,7 +3455,9 @@ dimension and date the questions need:
       as a number; one text cell makes it `varchar`. Read the seed and say
       what each returned column loads as. A row with the wrong number of
       fields is refused by line (G13). One key only:
-      several keys or a date range is #645; a lookup over a multi-active
+      several keys or a date range is #645 (a value held in a **grain** and
+      keyed by several of this row's values is a match read, item 17,
+      BB-1466); a lookup over a multi-active
       collection is #997.
 
 14. **A sequence number within a group (kanban #1071).** A row's position,
@@ -3226,8 +3505,8 @@ dimension and date the questions need:
       `{attr, direction}`, `direction` `asc` or `desc`. Each name is a
       defined attribute of this grain with an expression on the sequence's
       own source: a column, a formula, a seed lookup (item 13), a referenced
-      key (item 12). Never the sequence itself or another sequence, and no
-      name twice in a list. When several sources supply the grain, give each
+      key (item 12), a running count (item 18). Never the sequence itself or
+      another sequence, and no name twice in a list. When several sources supply the grain, give each
       source the **same** `sequence:` — the number is computed once over the
       integrated rows.
     - **Where it runs.** Over each row's **current** version only, after the
@@ -3344,14 +3623,86 @@ dimension and date the questions need:
       cannot use it — declare it there first.
     - **What it can read.** A value of the source's own row: a column rename,
       a formula, a seed `lookup:` (item 13) or a `reference:` (item 12). Never
-      a roll-up, a forward read (item 17), an `attached` sibling, a `reads`
-      formula, a sequence or a label (each is computed after the source's
-      row), and never a hub
-      grain's business key (read from the hub, after the row).
+      a roll-up, a forward read (item 17), an `attached` sibling, a sequence,
+      a label or a running count (item 18) (each is computed after the
+      source's row), and never a hub grain's business key (read from the hub,
+      after the row). A `reads` formula is computed after the joins, so only a
+      formula that lists `reads:` itself may name one (below).
     - **What it is never combined with.** `uses` is valid only with
-      `formula:`, never `reads`, `attached`, `via_reference`, `lookup`,
-      `rollup`, `sequence` or `label`. No lookup may be keyed on a `uses`
-      formula.
+      `formula:`, never `attached`, `via_reference`, `lookup`, `rollup`,
+      `sequence` or `label`. No lookup may be keyed on a `uses` formula.
+    - **Name a roll-up or a lookup only by listing it (BB-1495).** A formula
+      that names a same-grain roll-up or seed-lookup attribute bare, without
+      listing it, would be read as a satellite column that does not exist,
+      and Snowflake would refuse the model. Rule **G24** (blocking, `P4/G24`
+      at the plan check, and at every ledger write and read) refuses it and
+      says the fix: a roll-up attribute's roll-up goes in `reads:`, a lookup
+      attribute's slug goes in `uses:`. Names inside a string, a quoted
+      identifier, a comment or a `$$` string are not judged, but never put a
+      quote inside a comment or a `$$` string: G24 cannot read that formula
+      and refuses any roll-up or lookup slug in it. If the source
+      also has a column with that name and you mean the column, bind the
+      column as its own attribute and list that in `uses:`.
+    - **Formula on formula after the joins (BB-1486).** A `reads:` formula
+      (item 9: over siblings, roll-ups or forward reads) may list `uses:` too,
+      and name another formula attribute of the same grain and source —
+      another `reads` formula, or any value of the source's row. Write a long
+      rule **once** and read it by name, rather than copying it into every
+      formula that needs it:
+
+      ```yaml
+      - attribute: order_discount            # SalesOrder, ECOMMERCE, a sibling
+        category: measure
+        expressions:
+          - source: ecommerce
+            formula: "IFF(COALESCE(order_discounts_devat_amt, 0) <> 0, order_discounts_devat_amt, order_discounts_allocated_amt)"
+            reads: [ORDER_DISCOUNTS]
+      - attribute: net_value
+        category: measure
+        expressions:
+          - source: ecommerce
+            formula: "order_subtotal_amt - order_discount"
+            reads: [ORDER_DISCOUNTS]
+            uses: [order_discount]
+      - attribute: value_band
+        category: dimension
+        expressions:
+          - source: ecommerce
+            formula: "CASE WHEN net_value > 100 THEN 'large' ELSE 'small' END"
+            reads: [ORDER_DISCOUNTS]
+            uses: [net_value]
+      ```
+
+      - **The dependency rule.** The build computes the named formulas first,
+        in dependency order, and writes each one out **in full, in
+        parentheses**, inside the formula that names it — so `value_band`
+        gives exactly what it would give with `net_value`'s text written
+        into it by hand, and `net_value * 2` doubles the whole difference.
+        No new step and no new row: the value is the same column it was.
+      - **A formula that names a `reads` formula lists `reads:` itself.** It
+        is evaluated after the joins too; list the reads it reads through the
+        named formula. A row formula (no `reads:`) naming one is refused
+        (G19).
+      - **The cycle rule.** Formulas that name each other round a loop have
+        no order to compute in: a cycle is refused (`P4/G19`), and the
+        finding names **every attribute on it** (*"uses form a cycle
+        order_discount -> net_value -> order_discount"*), up to 20 names
+        and 240 characters, counting the rest (*"(+N more)"*). A formula naming its
+        own attribute is refused too. A formula that names a formula
+        attribute it does not list in `uses:` is refused as before (G12 for a
+        roll-up formula, G20 for a forward-read formula).
+      - **Bounds (G23).** A formula another formula names, and a formula
+        that another formula's text is written into, may not hold a
+        backslash, a `$$` string or a comment (`--`, `//`, `/*`): Snowflake
+        reads those differently from the build, so text written out inside
+        another formula could change how it parses. A formula whose `uses`
+        names only columns, lookups or renames keeps them. A chain of more
+        than 16 formulas naming formulas, or a formula longer than 20,000
+        characters once written out, is refused too.
+      - **Dates.** The zone check (Z5) judges a date formula with every named
+        formula written out, so a `CONVERT_TIMEZONE` inside a named formula is
+        judged on the date that reads it. When the named formulas cannot be
+        written out, the date is refused.
     - **NULL and types.** A NULL input yields NULL — an unmatched code leaves
       the line uncosted, never zero; no `COALESCE` is added, and the build's
       `lookup_unmatched_*` warn test still counts the misses. Say so: *"22
@@ -3421,13 +3772,14 @@ dimension and date the questions need:
       and never `ldts` (the read row's `ldts` already joins this row's
       known-at). It takes nothing else: no `column`, `formula`, `attached`,
       `reads`, `time_zone`, `uses`, `rollup`, `lookup`, `reference`,
-      `sequence` or `label`.
+      `sequence`, `label` or `running_count`.
     - **A formula over a read.** A `formula:` whose `reads:` lists the read's
       name reads the value by the **target attribute's slug** (here
       `discount_share`, a defined attribute of `salesorder_grain`) and this
       row's own columns bare, as a formula over a roll-up does. It is
-      evaluated after the read joins, at one level: it may not read another
-      formula attribute of this grain. A slug that two listed reads provide,
+      evaluated after the read joins. It reads another formula attribute of
+      this grain only by listing it in `uses:` (item 16, formula on formula),
+      never by name alone. A slug that two listed reads provide,
       that a listed roll-up also produces, that the owner or a listed sibling
       holds as a column, or that is named like a SQL keyword is refused as an
       ambiguous route (C12). A `uses:` formula and a lookup's key cannot name
@@ -3452,13 +3804,15 @@ dimension and date the questions need:
     - **Across sources, only on a shared hub key.** `grain_source: <source>`
       reads the target's instance over another source, when two systems feed
       one output (a store's shop and its billing system meeting on one
-      order). It is allowed only with `via_relationship` (a hub key; never
-      with `via_reference`, whose key is a line key), and only when both
+      order). It is allowed only on a hub key, with `via_relationship` or
+      `via_key: self` (never with `via_reference`, whose key is a line key),
+      and only when both
       sources hash that entity with the **same collision code**: different
       codes mean the keys never meet and every row would read nothing, so C12
       refuses it and the fix is to declare the same collision code for that
       entity on both sources in the design plan (`/backbone-plan`), or to
-      read a same-source grain. A roll-up never crosses sources (item 11).
+      read a same-source grain. A roll-up crosses sources only on a shared
+      hub key, under the same check (item 11).
     - **"What if the read reaches nothing?" Always ask it.** `orphans: exclude`
       is refused (a read adds columns, never rows) and so is `orphans: gap`:
       `flag` keeps the row, the value is NULL and `<name>_reached` is FALSE.
@@ -3493,6 +3847,265 @@ dimension and date the questions need:
     Show it that way: *"a refund reads its order's channel through its own
     foreign key to the order; 2 refunds name no loaded order, so their channel
     is empty and `order_reached` is FALSE — kept, not dropped"*.
+
+    - **A same-key read: another grain on this grain's own key** (BB-1483,
+      ADR-0031 Amendment 27 as extended). When the value already sits on
+      **another grain of the same entity** (a subscription's final grain
+      reading the plan tier an earlier subscription grain worked out, or an
+      order reading another source's grain of the same order), there is no
+      edge to cross: declare `via_key: self` in place of the edge, and the
+      read meets the target's current row on this row's own hash key. Do not
+      repeat the target's roll-ups, and do not detour through lines.
+
+      ```yaml
+      forward_reads:
+        - name: dispatch
+          grain: salesorder_dispatch       # a grain on THIS grain's entity (salesorder)
+          grain_source: warehouse          # optional: another source's instance
+          via_key: self                    # exactly `self`, in place of the edge
+          orphans: flag
+      ```
+
+      The target is a **separately named grain** on this grain's entity: a
+      grain never reads itself, and so never its own instance over another
+      source either; to read another source's rows of the same entity,
+      declare a second grain over that source and read it with
+      `grain_source:`. The target must sit on this grain's entity with the
+      same key (a hub grain reads a hub grain, a line a line); a target on another entity is
+      refused (C12) and the refusal names both grains, so read it
+      `via_relationship` instead. With `grain_source:` the read reaches
+      another source's instance on the shared hub key, so both sources must
+      hash the entity with the **same collision code** (C12), as for a
+      relationship read; a line key never crosses sources. Everything else
+      is a forward read: `orphans: flag` only, a row with no target reads
+      NULL with `<name>_reached` FALSE, the reading grain is unversioned with
+      one source per instance, and two grains that read each other on their
+      key are a cycle (C13).
+    - **A match read: no foreign key, a composite key made from this row's
+      values** (BB-1466, ADR-0031 Amendment 27 addendum). When the target is a
+      hub grain whose business key is made of values this row already holds
+      (a product cost keyed by territory, month, SKU and cost type, read by a
+      sales line), declare `via_match:` in place of the edge, one entry per
+      business-key part of the target, by the part's name:
+
+      ```yaml
+      forward_reads:
+        - name: cogs
+          grain: productcost_rate          # a HUB grain; may be another source's (grain_source)
+          grain_source: generic
+          orphans: flag
+          via_match:
+            territory: {attribute: store_territory}
+            sku:       {attribute: sku}
+            period:    {attribute: fulfilled_date, bucket: month, format: "YYYY-MM"}
+            cost_type: {value: cogs}
+      ```
+
+      Each part is `attribute:` (a defined attribute whose expression is a
+      `column:` or a same-source roll-up, never a formula), `value:` (a fixed
+      literal; a per-source constant such as the store's territory is a
+      value) or an attribute with `bucket: month` and a `format` that spells
+      the month as the target stores it. Ask the target's own period text and
+      write its format: `YYYY-MM`, `YYYYMM` and `YYYY-MM-DD` are the common
+      cases; a period code such as `2026-P10` is `'YYYY-"P"MM'` (quote the YAML
+      value). A format is `YYYY` or `YY` once, `MM` once, `DD` at most once,
+      the separators `- / . _` and space, and double-quoted letters or digits
+      (1 to 8), at most 32 characters, never two literals side by side; G21
+      refuses anything else, every other `TO_CHAR` token (`MON`, `HH24`)
+      included. Prefer `YYYY`: a two-digit year makes 1926, 2026 and 2126 one
+      key, so a sentinel date such as `1900-01-01` silently matches January
+      2000; write `YY` only when the target's period part really holds a
+      two-digit year. Name at least two parts, unless the
+      target's key has one; and when the grain already holds a foreign key to
+      the target's entity, read it with `via_relationship`, never a match.
+      Name **every** part of the target's business key except its collision
+      code, and nothing else (C17): the build rebuilds the target's hash key
+      from them, in the target's order with its collision code, and joins on
+      the hash, never on the text. The date is read as this row holds it and
+      never re-zoned: when the month must be the store's local month, turn it
+      into local time in the attribute the part reads (`time_zone:` on that
+      attribute's own expression), not on the part. Ask *"what if no cost row
+      matches?"*: the line is kept, the read value is NULL, `cogs_reached` is
+      FALSE and `recon_match_unreached_<integration_id>_cogs` lists it. Two
+      matching rows read the latest load, never a duplicate line, and
+      `recon_match_fanout_<integration_id>_cogs` lists them.
+      `units_shipped * cost_per_unit` is then a `reads: [cogs]` formula.
+    - **A part from an entity the line points to** (BB-1522, ADR-0031
+      Amendment 37). When a part's value is the business key of an entity
+      this row already holds a relationship key to (the line's product key
+      gives the SKU), name it with `reference:`, never by reading the value
+      from another table:
+      `sku: {reference: {entity: product, business_key: sku}}`, adding
+      `role:` when the row's key to it carries one. `entity` and `role` are
+      named as a `through:` names its bundle end; `business_key` is one part
+      of that entity's hub key in the frozen contract. The build reads it
+      from the hub through the row's own link, as a `reference:` attribute
+      does, and hashes it in the part's place. A relationship the row does
+      not carry, or a part the hub's key does not have, is refused (C17), at
+      the plan check and again at apply. A reference part takes no `bucket`,
+      `format` or `through`. Do not stand in `MAX(<value>)` over related rows
+      for it: that is right only when the relationship is n:1, and nothing
+      tests that it is.
+    - **A bundle: the matched roll-up.** A bundle line costs the sum of its
+      components' costs. Give the part that differs per component a
+      `through:` naming a link grain of this source:
+      `sku: {attribute: sku, through: {grain: bundle_component, from: bundle_sku,
+      to: component_sku, entity: product, role: bundle, weight: component_qty}}`.
+      `entity` (and `role`) name the hub the link's bundle side is keyed by:
+      the bundle end is joined on that hub key, never on the text, against
+      the line's own foreign key to `product`, which the line must hold (a
+      line without one is refused, C17; plan that foreign key first). The
+      read sums
+      `cost × weight` over the components, and is a value only when every
+      component matched; a line with no components reads `<name>_reached`
+      NULL. Declare it as a second read beside the direct one, each with its
+      own name. Both return the target's slug (`cost_per_unit`), so one
+      formula cannot list both reads (C12 refuses the ambiguous slug): give
+      each read its own formula attribute (`line_cogs_direct`,
+      `line_cogs_bundle`) and add them in the fact or metric, where a NULL
+      counts as nothing. One `through` per read, and nothing more: a deeper
+      path is a grain of its own.
+      When the bundle definitions are another source's (a warehouse holds
+      them), add `grain_source: <source>` inside `through:`; C17 then needs
+      that source's instance of the link grain, and C12 refuses it unless
+      both sources hash `entity` with the same collision code (the fix as
+      for a cross-source read). When the cost must also be reported by a
+      dimension (the components' inventory account), add
+      `split_by: <dimension>` inside `through:`: a defined dimension of the
+      link grain (the component row) or of the matched grain (the cost row),
+      never both, never a measure (C17). The build then also writes
+      `<integration_id>__split_<read>`: one row per line and value, each the
+      part of the roll-up for that value, every part NULL when any component
+      went unmatched, so the parts sum to the roll-up. Ask which row holds
+      the dimension. To report it, bind a fact (and its product) to that
+      split id as its `grain`: map the split dimension, the split values and
+      the line's dimension and date attributes, and a line formula that is
+      the split value times factors the same on every part of one line
+      (units × cost, or `LEAST(ordered, COALESCE(shipped, 0)) × cost` with
+      shipped from a roll-up; never a top-level `+` / `-`, the value twice,
+      in a divisor or inside a function) — the split computes it per part. Never
+      map another line measure (C18 refuses it: it would count once per
+      part); read the split value instead. The same holds for a re-grain
+      over the split (or a union member on it): name only the split's
+      columns. The binding fact may live in another plan than the split
+      (BB-1578): apply the declaring plan first, or P2 / P6 refuse it.
+
+18. **A running count within a group (BB-1481).** The number of the grain's
+    rows that share this row's group key, **up to this row** in a declared
+    order, that meet a condition (CONTEXT.md *Running count (within a group)*).
+    Offer it when the brief counts events *so far*: "which billing cycle is
+    this attempt in" (the successful attempts before it), "how many failures
+    before this one", "the Nth renewal". It renders as `COALESCE(COUNT_IF(<condition>)
+    OVER (PARTITION BY <group> ORDER BY <order> ROWS BETWEEN UNBOUNDED
+    PRECEDING AND 1 PRECEDING), 0)`, or `AND CURRENT ROW` (the `COALESCE` makes
+    a group's first row 0: Snowflake's `COUNT_IF` over no rows is NULL). Use
+    `running_count:`, which names the grain's own defined attributes:
+
+    ```yaml
+    - attribute: subscription_key
+      category: dimension
+      expressions: [{source: billing, column: subscription_ref}]
+    - attribute: attempt_at
+      category: date
+      expressions: [{source: billing, column: attempt_ts}]
+    - attribute: attempt_id
+      category: dimension
+      expressions: [{source: billing, column: attempt_ref}]
+    - attribute: attempt_outcome
+      category: dimension
+      expressions: [{source: billing, column: outcome}]
+    - attribute: attempt_kind
+      category: dimension
+      expressions: [{source: billing, column: kind}]
+    - attribute: billing_cycle_index           # successes strictly before this attempt
+      category: dimension
+      expressions:
+        - source: billing
+          running_count:
+            group_by: [subscription_key]
+            order_by:
+              - {attr: attempt_at, direction: asc}
+              - {attr: attempt_id, direction: asc}
+            count_when:
+              - {column: attempt_outcome, operator: '=', value: success}
+            frame: preceding                    # or through_current
+    - attribute: outcome_in_cycle              # 1 = the first failure of its cycle
+      category: dimension
+      expressions:
+        - source: billing
+          sequence:
+            group_by: [subscription_key, billing_cycle_index, attempt_outcome]
+            order_by:
+              - {attr: attempt_at, direction: asc}
+              - {attr: attempt_id, direction: asc}
+    - attribute: attempt_in_cycle              # the attempt's place in its cycle
+      category: dimension
+      expressions:
+        - source: billing
+          sequence:
+            group_by: [subscription_key, billing_cycle_index]
+            order_by:
+              - {attr: attempt_at, direction: asc}
+              - {attr: attempt_id, direction: asc}
+    ```
+
+    Attempts F, F, S, F, S of one subscription, in time order, read cycle
+    index 0, 0, 0, 1, 1 under `preceding` (0, 0, 1, 1, 2 under
+    `through_current`). The first failure in each cycle (a churn) is the row
+    with `attempt_outcome = failed` and `outcome_in_cycle = 1`. The success
+    that closes a **failed** cycle (a recovery) is `attempt_outcome = success`
+    and `attempt_in_cycle > 1`: under `preceding` a cycle holds exactly one
+    success, the one that closes it, so `outcome_in_cycle = 1` is true of
+    every success and cannot tell a recovery. Only a success that is not its
+    cycle's first attempt had a failure before it. For S, S neither success
+    is a recovery; for S, F, S only the last is.
+
+    - **Declaring it.** Ask: *"counted within what (the group), in what
+      order, counting which rows, and does this row count itself?"*
+      `group_by` and `order_by` are written as a sequence's (item 14), with
+      the same NULLS LAST order and the same tie-break on the grain's key, so
+      the count is deterministic. `count_when` is a list of conditions in the
+      fact-filter grammar, `{column, operator, value|values}`, and a row is
+      counted only when it meets **every** one (a compound condition is two
+      entries: outcome AND kind). `column` names a defined attribute of this
+      grain. **Warning:** `!=` and `NOT IN` count a row whose value is
+      NULL, as a filter keeps one, so "attempts that did not succeed" also
+      counts attempts with no outcome; say so, or add `IS NOT NULL` as a
+      second condition. Write each value bare (`value: success`): a value in
+      single quotes is refused (G22), because the build always compares it as
+      one text literal. `frame: preceding` counts strictly earlier rows (the
+      group's first row reads 0); `through_current` counts this row too.
+      Each name is a defined attribute with an expression on the count's own
+      source; never the count itself, another running count, a sequence or a
+      label. When several sources supply the grain, give each the **same**
+      `running_count:`. The count then covers every integrated row of the
+      grain, whichever source each row came from.
+    - **Where it runs.** Over each row's **current** version, after the
+      latest-version pick and before any sequence, so a `sequence:` may group
+      or order by it (above) and a `label:` may name its buckets. A grain
+      that keeps every version (`versioned_by: known_at`) cannot carry one.
+      A row whose group key has any NULL part has no count.
+    - **A formula cannot read it.** A `formula:` with `uses:` naming a
+      running count is refused (G19), and so is a seed lookup keyed on one
+      (G13): both run in the source's own row step, over every satellite
+      version, before the count exists. Read it through a `sequence:`, a
+      `label:`, a fact or a filter instead.
+    - **Filter on a kind after sequencing, not in the count.** When one kind
+      of row closes a cycle but does not count as the event the brief wants
+      (a special-kind success ends a failed cycle, but only an ordinary
+      success is a recovery), count **every** row that closes the cycle, and
+      test the kind on the sequenced row: a recovery is `attempt_in_cycle >
+      1`, `attempt_outcome = success` and `attempt_kind = ordinary`. Counting
+      only ordinary successes would fold two cycles into one: a later
+      failure would no longer be a first failure, and a later ordinary
+      success would be read as closing the old cycle.
+    - **Refused (G22, blocking, at the plan read as `P4/G22`).** A shape
+      other than the four keys; a `frame` other than `preceding` or
+      `through_current`; an empty `count_when`; a value in single quotes
+      (named by its length, never repeated); an `order_by`, `group_by` or
+      `count_when` name the grain does not have (named in the finding); a
+      name on another source; a raw hash-key group part; a versioned grain;
+      sources that disagree.
 
 **4.4 Instances.** Ask which source-scoped satellites the grain should
 render as. The default is one integrated instance over every contributing
@@ -3772,11 +4385,25 @@ sales to cash banked, invoiced to collected. Automate before asking:
 
 ### 5f. Conditions (kanban #1176)
 
-**On hosted:** the read-only count is skipped (no warehouse query tool is served
-on hosted). Say that the count is shown after the first build, never guess one,
-and record the condition as **advisory unverified** in the step-6 preview:
-*"`<name>`: today's count not measured on hosted; the first build or run proves
-it."*
+**On hosted:** the read-only count runs through `snowflake_query`, as on a
+local estate, and it runs as you. `snowflake_query` is read-only (`SELECT`,
+`WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN` only; the backend refuses anything
+else), returns at most 500 rows (a larger `max_rows` is held to 500, and the
+default asks for more, so pass `max_rows` of 500 or less) and stops a statement
+after at most 50 seconds (the default is 30; pass `timeout_seconds: 50` for a
+slow read). A wide result can return fewer than 500 rows: the hosted size bound
+keeps 1,000 items (rows and their values) and 10,000 characters per string, and
+`truncated: true` is what reveals that cut. `truncated` covers both the row
+ceiling and the size bound (BB-1448): `truncated: false` means the list is
+complete, and when the size bound returns fewer rows than `max_rows`, then
+`truncated` is `true`. The rows of a cut result are a lower bound, never the
+count. So count in SQL (`SELECT COUNT(*) …`), never by counting returned rows.
+A `FETCH`, `TOP` or bracketed statement is capped, but its order is not
+guaranteed, so write `ORDER BY … LIMIT n` when the order matters (BB-1439).
+Fetch at most 3 sample labels (`LIMIT 3`), never a column that identifies a
+person (a name, an email address), and show them in chat only, never in the
+plan or a worktrack card. When the subject's instance is not built yet, say
+that the count is shown after the first build, as below, and never guess one.
 
 Only when the brief asks for a standing list of records a person must act on
 (see "A condition" above). Ask in plain words, one question at a time, and

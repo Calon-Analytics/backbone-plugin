@@ -236,6 +236,14 @@ exactly one server. Refresh then creates and grants each server, and each one is
 client connector. Report the error verbatim and stop; the operator declares the split
 (`CONFIG_FORMATS.md`, "Connector servers").
 
+The other way under the cap is `mcp_connector.exclude_views`: a list of globs
+over the same view stem, matched ignoring case. An excluded view is still published and still
+granted (the SQL executor reads it), but gets no Cortex Analyst tool on any server, and the
+cap and the one-server rule count only the views left on. A glob that matches no view, a
+non-string or empty entry, and a glob that excludes every view of a server raise
+`McpServerPartitionError`: report it verbatim and stop. Which views a tenant leaves off is the
+tenant's decision, recorded in its own `settings.yaml`; never choose them here.
+
 The script **never** creates the reader role; its `GRANT ROLE … TO USER` lines come only from
 the declared connector users. Publish **never** runs `GRANT ROLE` itself: the runtime role
 neither owns the connector role nor holds `MANAGE GRANTS` (#709), so the grant stays operator
@@ -294,6 +302,10 @@ Report on the returned `McpApplyResult`:
   changed and of views with no published comment (those keep the generic description;
   name them so the view's comment can be authored). A view-level comment edit is what
   moves a tool description; an attribute or metric description edit does not.
+- On every outcome (`changed:false`, `applied:true`, `degraded:true`), when the result's
+  `excluded_views` is non-empty, quote its message sentence *"Left off the MCP servers by
+  mcp_connector.exclude_views (still published and granted): N views, a, b."* as its own line,
+  so a view left off MCP is never silent.
 - `degraded:true` → the tenant's `{TID}_DEV_MCP` schema is not yet LOADER-owned (pre-#709
   onboarding). **Fall back to the hand-off:** print the returned `operator_statements`
   verbatim — the `CREATE OR REPLACE MCP SERVER … FROM SPECIFICATION` + `GRANT USAGE ON MCP

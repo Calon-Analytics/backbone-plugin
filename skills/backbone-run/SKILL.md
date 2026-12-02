@@ -133,6 +133,17 @@ explicit one-line confirmation** before running:
   operator named it: a whole-project full refresh never reloads seeds, and
   this skill never adds a seed to the list by itself.
 - **Environment** — `DEV`.
+- **Retired relations to drop** — when
+  `{estate root}/{tid}/configs/consumption/retired_relations.yaml` lists
+  entries with `dev: pending`, one line each: *"`<DB>.<SCHEMA>.<NAME>` (a
+  `<kind>` a consumption plan retired) will be dropped after a green run"*.
+  With none, say *"no retired relations to drop"*. The run's `on-run-end` step
+  drops them (BB-1471): DEV only, only after every model ran green, never a
+  name this build still makes, and with `DROP <kind> IF EXISTS` on the live
+  kind. Confirming the run confirms these drops; there is no separate prompt.
+  Report each `BACKBONE_RETIRED` line the run log carries (dropped, absent,
+  live, kept). PROD is never dropped here: it gets an admin-run
+  `prod/changes/NNN_<date>_retired_relations.sql`.
 - **Outstanding full refreshes and replays** — call the plan-contract gate
   (`GET $BACKBONE/api/validation/tenants/{tid}/plan-contract`) and list, one line
   per model, every `advisory` finding of `prejoin_carry_resolvable` **C7**,

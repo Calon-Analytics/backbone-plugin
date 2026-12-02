@@ -37,7 +37,7 @@ always has concepts to adopt from (ADR-0024 decision 1, #737b). If the plan is m
 
 | | Reads | Writes |
 |---|---|---|
-| Inputs | `{estate root}/{tid}/configs/design_plan.md`, `{estate root}/{tid}/configs/schema_loader.yaml` — the source registry, keyed by source since #838 and read through `GET /api/config/{tid}/sources` (source → schemas + loader, 4.0/4e; also the **write** target for source-grain filter declarations, 3b, and BKCC declarations, 3c), `{core assets}/configs/loader_metadata.yaml` (loader-profile defaults, 4e), `{estate root}/{tid}/configs/source_profiling/scan_results.json` (metadata-column validation, 4e — never a deep profile, BB-1419), tenant context via `backbone_get_tenant_context`, core ontology via `backbone_resolve_core_concept`, materialised ledgers via `backbone_list_ledgers` (4c gate), ledger YAMLs at `{estate root}/{tid}/configs/ledgers/` | ontology.yaml (via `backbone_create_entity`), `schema_loader.yaml` source-grain filter declarations (via `PUT /api/config/{tid}/source-filters/{source}`, 3b/#806) and BKCC declarations (via `PUT /api/config/{tid}/sources/{source}/bkcc`, 3c/#840), flatten declarations under `configs/flattens/` (via `PUT /api/config/{tid}/flattens/{source}/{table}/{array_column}?written_by=apply`, 3d/#954), flatten unions under `configs/flatten_unions/` (via `PUT /api/config/{tid}/flatten-unions/{name}?written_by=apply`, 3e/#954 slice 13), flatten-fed binding ledgers (via `PUT /api/config/{tid}/flattens/{source}/{table}/{array_column}/bindings/{entity}`, 4a.1/#954 — never `assign` or `save_ledger`), every ledger of a BKCC-declared source re-written (4d.1), ledger YAMLs (closed bindings via `backbone_assign_source_to_entity` — **declared BK stamped at bind time, #582**, open via `backbone_auto_configure_sources`, `backbone_save_ledger` for primary + filter overrides + foreign-key relationship_key columns; **deviation-only `metadata_overrides` block written directly onto the ledger YAML, 4e/#615**), body YAMLs (via `backbone_stamp_body_config`), build artefacts (via `backbone_start_build`) |
+| Inputs | `{estate root}/{tid}/configs/design_plan.md`, `{estate root}/{tid}/configs/schema_loader.yaml` — the source registry, keyed by source since #838 and read through `GET /api/config/{tid}/sources` (source → schemas + loader, 4.0/4e; also the **write** target for source-grain filter declarations, 3b, and BKCC declarations, 3c), `{core assets}/configs/loader_metadata.yaml` (loader-profile defaults, 4e), `{estate root}/{tid}/configs/source_profiling/scan_results.json` (metadata-column validation, 4e — never a deep profile, BB-1419), the source registry via `backbone_list_sources` (step 1), core ontology via `backbone_resolve_core_concept`, materialised ledgers via `backbone_list_ledgers` (4c gate), ledger YAMLs at `{estate root}/{tid}/configs/ledgers/` | ontology.yaml (via `backbone_create_entity`), `schema_loader.yaml` source-grain filter declarations (via `PUT /api/config/{tid}/source-filters/{source}`, 3b/#806) and BKCC declarations (via `PUT /api/config/{tid}/sources/{source}/bkcc`, 3c/#840), flatten declarations under `configs/flattens/` (via `PUT /api/config/{tid}/flattens/{source}/{table}/{array_column}?written_by=apply`, 3d/#954), flatten unions under `configs/flatten_unions/` (via `PUT /api/config/{tid}/flatten-unions/{name}?written_by=apply`, 3e/#954 slice 13), flatten-fed binding ledgers (via `PUT /api/config/{tid}/flattens/{source}/{table}/{array_column}/bindings/{entity}`, 4a.1/#954 — never `assign` or `save_ledger`), every ledger of a BKCC-declared source re-written (4d.1), ledger YAMLs (closed bindings via `backbone_assign_source_to_entity` — **declared BK stamped at bind time, #582**, open via `backbone_auto_configure_sources`, `backbone_save_ledger` for primary + filter overrides + foreign-key relationship_key columns; **deviation-only `metadata_overrides` block written directly onto the ledger YAML, 4e/#615**), body YAMLs (via `backbone_stamp_body_config`), build artefacts (via `backbone_start_build`) |
 
 The declared business key is stamped on the **first** ledger write via
 the `business_keys` argument to `backbone_assign_source_to_entity`
@@ -86,7 +86,7 @@ execution immediately and surfaces a message naming the next command:
 | A 4d.1 re-write of a BKCC-declared source's ledger returns non-200 | Surface verbatim, naming the ledger. Stop **before** step 6 — the source is now half-scoped, and plan-contract rule 4 will refuse it until every one of its ledgers is re-written. Re-running `/backbone-apply {tid}` repairs it (3c is idempotent and 4d.1 re-writes whatever still differs). |
 | `backbone_save_ledger` returns 422 with `INVALID_SOURCE_FILTER` | *"Source filter for `<source>.<table>` failed Snowflake parse: `<snowflake_error>`. Fix the `filter:` value in `design_plan.md` and re-run `/backbone-plan {tid}`."* Stop. |
 | `foreign_keys[].target` not a slug declared in the plan (5c) | *"Foreign key on `<source>.<table>` targets `<target>`, which is not an entity in the plan. Add the entity or fix the FK via `/backbone-plan {tid}`."* Stop. |
-| Plan-contract gate returns `blocking > 0` (step 2 / after 4d.1 / after 5c — #798 rule 1, #619 5b rule 2, #840 rule 4, #960 rules 4b and 5, #975 rule 9 C1–C5, #1053 rule 9 C0) | *Surface each finding's `message` verbatim — a rule-1 finding names the entity, source, table, the absent column and the columns that do exist; a rule-2 finding names the FK, its `fk_to_table` and the `fk_to_column` the plan states (or the ledger's recorded `fk_to_column_gap`, `not_stated_in_plan` when the plan states none); a rule-4 (`bkcc_consistent_within_source`) finding names the source, the entity and every binding, grouped by what each ledger gives that entity's keys; a rule-4b (`bkcc_entity_scope_agrees_across_sources`) finding names the entity and every source that keys it, scoped and unscoped; a rule-5 (`bkcc_scoped_entity_is_bound`) finding names the source and the scoped-but-unbound entity, with both remedies; a rule-7 (`dck_binding_is_uow`) finding names the binding that declares a `dck:` while not being a unit-of-work line, and a rule-7 (`dck_not_a_foreign_key`) finding names a `dck:` that collides with one of the binding's own foreign keys — both blocking, both a plan edit (#959).* Then: *"Fix the plan via `/backbone-plan {tid}` and re-run."* (Rule 4 at the step-2 entry gate is the one exception — see step 2: for a source the plan's `source_bkcc:` declares, it is repaired by 3c + 4d.1 and judged at the post-4d.1 re-run. Rules 4b and 5 are never deferred: no re-write repairs them.) Stop — before any write tool at step 2; before step 6 on the post-5c re-run. |
+| Plan-contract gate returns `blocking > 0` (step 2 / after 4d.1 / after 5c with `stage=after_5c` / step 5h with `stage=final` — #798 rule 1, #619 5b rule 2, #840 rule 4, #960 rules 4b and 5, #975 rule 9 C1–C5, #1053 rule 9 C0, BB-1465 `bk_not_a_foreign_key` and `ledger_key_set_matches_plan`) | *Surface each finding's `message` verbatim — a rule-1 finding names the entity, source, table, the absent column and the columns that do exist; a rule-2 finding names the FK, its `fk_to_table` and the `fk_to_column` the plan states (or the ledger's recorded `fk_to_column_gap`, `not_stated_in_plan` when the plan states none); a rule-4 (`bkcc_consistent_within_source`) finding names the source, the entity and every binding, grouped by what each ledger gives that entity's keys; a rule-4b (`bkcc_entity_scope_agrees_across_sources`) finding names the entity and every source that keys it, scoped and unscoped; a rule-5 (`bkcc_scoped_entity_is_bound`) finding names the source and the scoped-but-unbound entity, with both remedies; a rule-7 (`dck_binding_is_uow`) finding names the binding that declares a `dck:` while not being a unit-of-work line, and a rule-7 (`dck_not_a_foreign_key`) finding names a `dck:` that collides with one of the binding's own foreign keys — both blocking, both a plan edit (#959); a `bk_not_a_foreign_key` finding names a binding whose `bk:` names a column it also declares in `foreign_keys:` — blocking, a plan edit (BB-1465): 5c would write that column as a relationship key and drop it from the hub key; a `ledger_key_set_matches_plan` finding (post-5c and 5h re-runs only; never at step 2) names a binding table whose ledger keys on other columns than the plan's `bk:` (plus its `role: business_key` derives) — blocking (BB-1465). Step 5c re-saves every existing hub ledger and save-ledger compiles the key from the checked plan, so the finding means that write did not happen or could not compile it (the plan is not the checked one, or two bindings file the same ledger); it is **not** a plan edit: follow the remedy its message names.* Then: *"Fix the plan via `/backbone-plan {tid}` and re-run."* (Two exceptions. Rule 4 at the step-2 entry gate — see step 2: for a source the plan's `source_bkcc:` declares, it is repaired by 3c + 4d.1 and judged at the post-4d.1 re-run. `ledger_key_set_matches_plan` and `ledger_key_order_matches_plan`, which the gate defers at step 2 (`stage=entry`) and which, when either fires later, are repaired as its message says, not by a plan edit. Rules 4b and 5 are never deferred: no re-write repairs them.) Stop — before any write tool at step 2; before step 6 on the post-5c and 5h re-runs. |
 | Plan-contract gate returns a rule-6 (`bkcc_link_scope_gap`) finding, `info` severity (#960) | Surface the `message` verbatim and **continue** — a binding whose own entity is unscoped while an entity it keys is scoped emits an unscoped link key. Legal and often intended (#960 D7 Rule B); the remedy is a plan answer, not an apply-time repair. Never blocking. |
 | Plan-contract gate returns a rule-9 (`prejoin_carry_resolvable`) **C6** or **C7** finding, `advisory` severity (#975) | Surface the `message` verbatim and **continue** — C6: a carried column is the parent's own business key, already fetched as the key (suggest removing it at the next `/backbone-plan`); C7 (post-5c only): the binding's carries differ from its satellite's `carried` map in the frozen vault contract, so that incremental satellite needs a **full refresh** (#780) before the carried column reaches (or leaves) the table, re-stamping its history with the parent's current values. Repeat every C7 in the step-9 summary as *"full refresh needed for `<satellite>`"*. Never blocking: the operator decides when to refresh. See step 5c, *Rule 9 — report C1–C7 verbatim*. |
 | Plan-contract gate returns a rule-8 (`source_has_loader_binding`) finding, `blocking` (#958, BB-1354) | Surface the `message` verbatim and **stop** — a source this plan binds names no `loader:` (a registered source the plan does not bind is not judged). Every planned source has a loader (ADR-0049); the remedy is `/backbone-plan` step 3.5's L row (`POST /api/config/{tid}/loaders`). **Name no column**: this gate cannot prove which columns are loader plumbing, and guessing from a name is what #958 G1 refuses. |
@@ -103,12 +103,12 @@ execution immediately and surfaces a message naming the next command:
 | Plan-contract gate returns a rule-11 (`sat_payload_drift`) **SP1** or **SP2** finding, `advisory` severity (#1114) | Surface the `message` verbatim and **continue** — a satellite's payload columns in the **current build** differ from its payload in the frozen vault contract. The satellite is incremental: **SP1** (columns added, or a line reference declared) runs green with no version churn (rtrim hashdiff, append-stable payload order: existing rows keep their hashdiff and read NULL in the new columns), and a normal run never compares rows landed before the change, so the route is a **replay** after a normal run (`/backbone-run <tid> replay <satellite>`, BB-1362): each key whose current row holds a value gains one version, older versions keep NULL, no full refresh; **SP2** (columns removed) leaves them on the table, NULL from then on, and needs a full refresh (#780), its only route. A **CHECKPOINT**, not a stop: the operator replays or full-refreshes when they choose. Judged against the build, so the call that reports this apply's change is the **post-build re-call** at step 9. Never run the replay or the refresh yourself. |
 | Plan-contract gate returns a rule-12 (`load_source_drift`) **SR1** or **SR2** finding, `advisory` severity (#1010) | Surface the `message` verbatim and **continue** — a hub's or link's staging models in the **current build** differ from the ones the frozen vault contract recorded (`incremental_loads`). **SR1**: a staging model now feeds it under a record source it already loads, so its rows older than that source's high-water mark are never loaded (run green, rows missing). **SR2**: a staging model no longer feeds it, so keys or rows only it loaded stay (a hub's `recon_distinct_bk_hub_*` fails). A **CHECKPOINT**, not a stop: the operator full-refreshes the model (#780). Reported by step 9's post-build re-call. Never run the refresh yourself. |
 | Plan-contract gate returns a rule-14 (`hard_rule_drift`) **HR1** or **HR2** finding, `advisory` severity (#1208) | Surface the `message` verbatim and **continue** — a hard rule (a ledger column's `transform`, or a flatten carry's) changed since the vault contract was last frozen (`hard_rules`). The landing view and staging have the new value at once, but an incremental satellite re-reads only rows that re-land, so rows already in the vault keep the old value (run green). **HR1** (attribute column): replay the satellite after a normal run; a case- or whitespace-only change moves no hashdiff, so only a full refresh (#780) reaches it. **HR2** (key column): changed values are new keys, so only a full refresh (or reverting the rule) repairs it. A **CHECKPOINT**, not a stop: advisory, rule 14 never stops apply. An **HR0** `info` finding names a ledger, body or flatten rule 14 could not read. Never run either remedy yourself. |
-| A `foreign_keys[]` entry targets a **role entity** and resolves to a prejoin (explicit `fk_to_table`, or a surrogate id with a co-located peer) (5c, #1076) | *"Foreign key `<column>` on `<source>.<table>` targets the role `<target>` through a prejoin (`<fk_to_table>`). A foreign key to a role is built only as an `x` direct key: point it at a column whose value IS the role's business key (no `fk_to_table`) via `/backbone-plan {tid}`. Prejoin support for role targets is a follow-up card."* Stop — before the `save_ledger` write. |
+| A `foreign_keys[]` entry targets a **role entity** and states a prejoin (an explicit `fk_to_table`) (5c, #1076) | *"Foreign key `<column>` on `<source>.<table>` targets the role `<target>` through a prejoin (`<fk_to_table>`). A foreign key to a role is built only as an `x` direct key: point it at a column whose value IS the role's business key (no `fk_to_table`) via `/backbone-plan {tid}`. Prejoin support for role targets is a follow-up card."* Stop — before the `save_ledger` write. |
+| A `foreign_keys[]` entry's `fk_to_table` or `fk_to_column` is not one SQL identifier (5c `refused_prejoins`, or step 2 `name_not_identifier` / `name_not_a_string`, BB-1435) | *"Foreign key `<column>` on `<source>.<table>` states a prejoin name that is not one unquoted SQL identifier. Fix `fk_to_table` / `fk_to_column` via `/backbone-plan {tid}`."* Stop — before the `save_ledger` write. Never rewrite or quote the value. |
 | `foreign_keys[].column` absent from the materialised ledger (5c) | *"Foreign key column `<column>` not found on `<source>.<table>`'s ledger. Fix the column name via `/backbone-plan {tid}`."* Stop. |
 | `dck:` absent from the materialised ledger (5c, #959) | *"Dependent child key `<column>` not found on `<source>.<table>`'s ledger. A DCK is the line's own degenerate id and must be a real column on the bound table. Fix the `dck:` value via `/backbone-plan {tid}`."* Stop. |
-| `fk_to_table` is ambiguous — a same-schema peer table genuinely exists but the target binds multiple of them with no single primary (5c) | *"Cannot resolve `fk_to_table` for `<column> → <target>` (target binds multiple same-schema peer tables). Add an explicit `fk_to_table:` to the FK in `design_plan.md` and re-run `/backbone-plan {tid}`."* Stop. (NOT raised for the no-peer case — when the target has no co-located table, `fk_to_table` is left **null** = `x` direct key, the default per ADR-0008.) |
 | `foreign_keys[].fk_to_table` or `foreign_keys[].carry` on an FK whose `column` is a `transforms[].as` of the same binding (step 2, #1053 C0, `prejoin_key_transformed`) | Surface the `C0: …` message verbatim — it names the entity, source, table, FK column and the transform, and both remedies: *keep the FK `x`-direct (drop `fk_to_table` and `carry`)*, or *land the key raw on one side so the join needs no transform*. Then: *"Fix the plan via `/backbone-plan {tid}` and re-run."* Stop — before any write tool. A prejoin joins on the raw key, identical on both sides; a transform lands on one side only (#637), so 5c's ledger write would refuse it after steps 3–4 had written. Reported as C0 **instead of** C1 when the FK states only a `carry`. The same finding on a ledger (a prejoin `relationship_key` carrying a `transform`, only possible by hand-edit) stops the post-5c re-run. |
-| `foreign_keys[].carry` on an FK entry that does not state `fk_to_table` (step 2, #975 C1) | *"A carry needs `fk_to_table` on this foreign key; state the parent table. `<source>.<table>` column `<column>` → `<target>` declares `carry:` but no `fk_to_table`. Add it via `/backbone-plan {tid}`."* Stop — before any write tool. An `x` direct FK fetches nothing, and an implicit prejoin resolved at 5c names no table whose columns the carry could be checked against. |
+| `foreign_keys[].carry` on an FK entry that does not state `fk_to_table` (step 2, #975 C1) | *"A carry needs `fk_to_table` on this foreign key; state the parent table. `<source>.<table>` column `<column>` → `<target>` declares `carry:` but no `fk_to_table`. Add it via `/backbone-plan {tid}`."* Stop — before any write tool. An `x` direct FK fetches nothing, so there is no join for the carry to ride. |
 | `backbone_save_ledger` returns 422 with `LEDGER_SCHEMA_ERROR` naming `carry` (5c, #975) | Surface verbatim. Not reachable from a plan that passed step 2 — 5c writes the carry only onto a prejoin `relationship_key` with `fk_to_table` set, every item as a `{column, as?}` mapping with no repeat — so this is a **translation defect here**: stop, do **not** redirect to `/backbone-plan`. |
 | `backbone_save_ledger` returns 422 with `LEDGER_SCHEMA_ERROR` naming `dependent_child_key` (5c, #959) | Surface verbatim. Two refusals reach here: **a DCK on a non-uow ledger** — `dependent_child_key` is set but the ledger's `table_type` resolves to something other than `unit_of_work` / `uow`, which would write an `hk_<entity>_l` marker no input YAML consumes — and **more than one DCK column on one ledger**, which would silently compose a two-column link hash (a composite DCK is out of scope). Neither is reachable from a valid plan: the plan-contract gate refuses `dck:` on a binding that is not a uow line, and one binding declares one `dck:`. So this is a **translation defect here, not a plan defect** — stop and ask the user to re-run after fixing the upstream service; do **not** redirect to `/backbone-plan`. |
 | `backbone_save_ledger` returns 422 with `LEDGER_SCHEMA_ERROR` | Surface verbatim — an ADR-0008 FK contract violation (a `relationship_key` with a null/empty `target`) OR an ADR-0013 transform violation (a blank/whitespace `transform`) indicates a generator/translation regression, not a plan defect. Stop and ask the user to re-run after fixing the upstream service. |
@@ -117,7 +117,15 @@ execution immediately and surfaces a message naming the next command:
 | `transforms[].expr` or `transforms[].as` missing/empty (5e) | *"Hard-rule transform on `<source>.<table>` is missing a required field (`as`/`expr`). Fix it via `/backbone-plan {tid}`."* Stop. |
 | Plan-contract gate returns `excluded_columns_valid`, `blocking`, or a rule-1 `column_absent` on field `sources[].excluded_columns` (step 2, BB-1073) | Surface each `message` verbatim and **stop** — before any write tool. The binding's `excluded_columns` is malformed, sits on an open or a flatten-fed binding, lists a column twice, lists a column `metadata_overrides.metadata_columns` also lists (`excluded_column_is_metadata`), lists a column `include_columns:` also lists (`excluded_column_included`), lists the load timestamp or batch id column (`excluded_column_is_load_stamp`) or a satellite system name, `LDTS` / `RSRC` (`excluded_column_is_system_name`), or names a column the table does not have (scan columns plus `transforms[].as`). *"Fix the binding's `excluded_columns` via `/backbone-plan {tid}`."* |
 | Step 5g's mutation reports a listed column `missing` from the materialised ledger (5g, BB-1073) | *"Excluded column `<column>` not found on `<source>.<table>`'s ledger, scan columns or `transforms[].as`. Fix the `excluded_columns` entry via `/backbone-plan {tid}`."* Stop. A column a sparse ledger lacks that **is** a scan column or a `transforms[].as` is not `missing`: 5g adds it excluded (`added`). Not reachable from a plan that passed step 2 unless the table changed since it was scanned. |
+| `backbone_save_ledger` or `backbone_amend_ledger` returns 422 `excluded_column_in_plan` (any step, BB-1426) | Surface verbatim. Stop. The write would release, or leave out, a column the checked plan still lists under the binding's `excluded_columns`. Apply never sends that from a plan that passed step 2 (5g releases only a column the plan no longer lists), so this is a translation defect in the step that sent it: report the step and the named columns. Never retry it, and never edit the plan to get past it. |
+| `backbone_save_ledger` or `backbone_amend_ledger` returns 422 `excluded_column_plan_unchecked` (any step, BB-1426) | Surface verbatim. Stop. The stored design plan is not the one the plan store checked (changed or replaced since step 2). Re-run apply from step 2, which reads the stored plan again and refuses it if it is still unchecked (`plan_written_by_plan_store`). |
 | `backbone_save_ledger` returns any other non-200 | Surface verbatim. Stop. |
+| Plan-contract gate returns `completed_loads_log`, `blocking` (step 2, BB-1498) | Surface each `message` verbatim and **stop** — the binding's load stamp reads the loader's load id, so its landing view reads only loads the loader's load log records as finished, and the log cannot be read that way: the scanned log lacks its load-id or status column (`load_log_column_missing`), the loader profile's `completed_loads` does not parse (`completed_loads_invalid`), or the binding's v1.21 `completed_loads` is not `none` with its `completed_loads_measured` (`completed_loads_value_invalid`). *"Re-run `/backbone-plan {tid}`: it checks each loader schema for its load log live and writes `completed_loads: none` on every binding in a schema that lacks it."* The advisories `load_log_not_scanned` (a filtered binding without the key; its message names `completed_loads: none` as the remedy: if the schema has no load log the build's dbt run fails) and `load_log_declared_absent` (a binding that declares `none` reads every row, including unfinished loads) are reported and apply goes on. |
+| Plan-contract gate returns `completed_loads_log`, `blocking`, for a load stamp read from the load log (step 2, BB-889) | Surface each `message` verbatim and **stop**. The plan's `metadata_overrides` reads `ldts` or `etl_runid` as `<LOAD_TABLE>.<COLUMN>` and the scan cannot honour it: the reference names another table or is wrapped (`load_log_reference_invalid`), the log lacks the column (`load_log_column_missing`), the log is not in the scan of the binding's schema (`load_log_reference_unscanned`), the loader declares no load log, or the binding also declares `completed_loads: none`, so it says its schema has no load log while reading its stamp from that log (`load_log_stamp_declared_absent`, field `sources[].completed_loads`). Re-scan if the tables changed, or re-run `/backbone-plan {tid}` to give the binding a stamp of its own table. Never drop the reference yourself: the stamp it names is never silently replaced. |
+| Plan-contract gate returns `child_table_root_join`, `blocking` (step 2, BB-1396) | Surface each `message` verbatim and **stop** — the binding reads a loader child table (`ROOT__CHILD`) whose load stamp comes from its root row, and the scan shows the join cannot be made: the root lacks the join key or a root column (`root_join_column_missing`), the child lacks its `child_key`, the child already lands a root column (`child_carries_root_column`), the name does not say where the root's name ends (`root_table_ambiguous`), or the loader profile's `child_tables` does not parse (`child_tables_invalid`). Re-scan if the tables changed, or re-run `/backbone-plan {tid}` to give the binding its own `metadata_overrides` `ldts` and `etl_runid` that read no root column (a binding stamped that way is not joined, so this rule no longer applies to it, unless it declares `carry_from_root`, which needs the join, BB-1462; a `carry_from_parent` alone on a table with no root-row id then joins only its parent row, BB-1554). Each `root_join_column_missing` message names what reads the root. A child table that lacks the root-row id but has its parent-row id reaches the root up its parent chain instead (BB-1552), so it is refused only when the scan cannot show that chain: a table of the chain is missing (`root_walk_table_not_scanned`, or `root_walk_parent_not_identified` when no `__`-prefix of a table in it is scanned), a table of the chain lacks its row id, its parent-row id or a root column (`root_walk_column_missing`), or the chain is too long (`root_walk_too_deep`); each names the table and the column. Never guess the root, or a step of the chain. An `advisory` `root_table_not_scanned` is reported and apply goes on. |
+| Plan-contract gate returns `child_table_root_join`, `blocking`, field `sources[].carry_from_root` (step 2, BB-1462) | Surface each `message` verbatim and **stop** — the binding's `carry_from_root` cannot be carried: it is malformed, sits on an open or flatten-fed binding, or names a join column (`carry_from_root_invalid`); there is no root row to carry from (`carry_from_root_no_join`); the root table's scan does not list a carried column (`carried_column_missing`); or the child already lands the name a carried column lands under, `ROOT_<COLUMN>` (`carried_name_taken`). *"Fix the binding's `carry_from_root` via `/backbone-plan {tid}`."* |
+| Plan-contract gate returns `child_table_root_join`, `blocking`, field `sources[].carry_from_parent` (step 2, BB-1536) | Surface each `message` verbatim and **stop** — the binding's `carry_from_parent` cannot be carried: it is malformed, sits on an open or flatten-fed binding, or names the parent's row id (`carry_from_parent_invalid`); there is no parent row (`carry_from_parent_no_join`); the parent the scan identifies (the longest scanned `__`-prefix of the bound table) is its root (`carry_from_parent_use_root`: the plan must say `carry_from_root`); no `__`-prefix of the bound table is in the scan, so the parent cannot be identified and is never guessed (`parent_table_not_identified`: re-scan the source, or carry from the root for a list under an object of the root); the parent's scan lacks a carried column (`parent_carried_column_missing`) or a join key (`parent_join_column_missing`); the child already lands `PARENT_<COLUMN>` (`carried_name_taken`); or it is a reserved SQL word (`carried_column_reserved`). *"Fix the binding's `carry_from_parent` via `/backbone-plan {tid}`."* |
+| Step 4e's ledger write, `backbone_amend_ledger` or `backbone_save_ledger`, returns **422** `invalid_metadata_overrides` naming `completed_loads` (BB-1498) | The block's `completed_loads` is not exactly `none`, or it is `none` beside an `ldts` or `etl_runid` read from the load log (BB-889). Report it verbatim and **stop**: the plan gate should have refused it, so the plan changed between the gate and the write. Re-run `/backbone-plan {tid}`. |
 | A resolved loader-metadata column (`ldts`/`etl_runid` override-else-default; `smdt` **only when the plan declares one** — it has no loader default, #771) is absent from the table's scan columns (4e, #615) | *"Loader metadata field `<field>` for `<source>.<table>` resolves to column `<COL>`, which does not exist on the landed table. Re-run `/backbone-plan {tid}` to resolve the metadata gap (designate a real column, or accept a reason-stamped `current_timestamp`)."* Stop. |
 | `backbone_stamp_body_config` returns an error | Surface the error verbatim. Stop. |
 | `backbone_start_build` errors | Surface the error verbatim. Stop. |
@@ -335,6 +343,9 @@ Never assume the literal `tenant_settings`; ask the backend with
      `backbone_save_ledger` from a read that came back truncated or partial:
      the save replaces the whole ledger, so the columns the read lacked would
      be deleted.
+   - *The table type on every amend (BB-1443).* Every `backbone_amend_ledger`
+     call apply makes, here as off hosted, sends the binding's `table_type`: the
+     rule is in step 4a (**Every amend states the binding's shape**).
    - *Refusals name a file.* A 422 `unrenderable_tenant_config` or
      `plan_unparseable` names a file and a field. Report both verbatim and
      STOP; never retry the same call unchanged.
@@ -459,13 +470,18 @@ write: the design plan, then each consumption plan.
 
 ### 1. Confirm starting state
 
-Invoke `backbone_get_tenant_context(tenant_id=<tid>)`. Expect:
+Invoke `backbone_list_sources(tenant_id=<tid>)`, the same call on stdio and
+on hosted: it reads the tenant's source registry. Expect:
 
 - `sources` non-empty — source systems are connected.
-- `entities` may be empty (cold-start) or non-empty (re-run).
+
+The tenant context has no `sources` key, so this check is never read from it
+(BB-1430). The tenant's entities may be empty (cold-start) or not (re-run).
 
 If `sources` is empty, stop and tell the user the tenant is not at
-state 1 yet: they need to connect sources through the UI first.
+state 1 yet: they need to connect sources first. Locally that is the UI; on
+hosted the user runs the `backbone connect` command themselves, then each
+source is registered with `backbone_register_source`.
 
 ### 2. Read and validate the design plan
 
@@ -488,7 +504,12 @@ write tool.** Call
 GET /api/validation/tenants/{tid}/plan-contract
 ```
 
-and read `blocking` / `advisory` / `info`.
+and read `blocking` / `advisory` / `info`. No `stage` means `stage=entry`: the
+ledger key-set rule (`ledger_key_set_matches_plan`, BB-1465) and the ledger
+key-order rule (`ledger_key_order_matches_plan`) are deferred here, because step 5c
+re-saves every existing hub ledger and save-ledger compiles its key, set and order,
+from the plan; both are judged from the post-5c re-run on (`stage=after_5c`) and in
+full at step 5h (`stage=final`).
 
 - `blocking > 0` → **HARD ERROR.** Surface every blocking finding's `message`
   verbatim (each already names the entity, source, table, bad column and the
@@ -697,7 +718,7 @@ a ledger that already exists: until 4d.1 re-writes them, a declared source's
 pre-existing ledgers still carry the old collision code, and rule 4 would refuse a
 state this run is about to repair.
 
-#### Plan schema (v1.19)
+#### Plan schema (v1.22)
 
 ```yaml
 entities:
@@ -725,8 +746,8 @@ entities:
           - column: <UPPERCASE>       # FK column on the bound table
             target: <lowercase-slug>  # entity this column references (must be in plan)
             fk_to_table: <UPPERCASE>  # optional (ADR-0008); null = x direct key, the
-                                      # default. Set only to pin a co-located
-                                      # same-schema peer prejoin — see step 5c
+                                      # default. Set only for a prejoin, with
+                                      # fk_to_column — see step 5c
             carry: [<PARENT_COLUMN> | {column: <PARENT_COLUMN>, as: <lowercase>}, ...]
                                       # v1.11; optional (#975) — parent columns this
                                       # prejoin also fetches into the line's satellite.
@@ -758,6 +779,24 @@ entities:
                                       # table that enter NO satellite (payload or hashdiff).
                                       # Staging still reads them; a key hashed from one
                                       # still works. Closed, non-flatten-fed bindings only
+        carry_from_root: [<UPPERCASE>, ...]
+                                      # v1.20; optional (BB-1462) — columns of the ROOT row
+                                      # a loader child table (`ROOT__CHILD`) carries. Each
+                                      # lands on the binding as `ROOT_<COLUMN>`, the name
+                                      # every other field uses (a foreign key, `bk`).
+                                      # Closed, non-flatten-fed child-table bindings only
+        carry_from_parent: [<UPPERCASE>, ...]
+                                      # v1.22; optional (BB-1536) — columns of the IMMEDIATE
+                                      # PARENT row (the longest scanned `__`-prefix of the table)
+                                      # a loader grandchild carries. Each lands as
+                                      # `PARENT_<COLUMN>`. Grandchild (or deeper) only: a
+                                      # child table's parent is its root (carry_from_root)
+        completed_loads: none         # v1.21; optional (BB-1498) — the binding's schema
+                                      # has no load log: its view reads every row. Copied
+                                      # to the ledger's metadata_overrides (step 4e)
+        completed_loads_measured: "<stamp>"
+                                      # REQUIRED whenever completed_loads is present: the
+                                      # plan's live check. Plan-only; never copied
         metadata_overrides:           # v1.3; optional — deviation-only loader-metadata (#615)
           ldts: <COLUMN | expression>           # optional deviation
           smdt: <COLUMN | expression>           # optional INCLUSION (#771): no loader default exists;
@@ -829,7 +868,7 @@ flattens:                             # v1.12; optional TOP-LEVEL list (#954)
       source: <UPPERCASE>
       table: <UPPERCASE>
       schema: <UPPERCASE>
-      on: {left: <UPPERCASE>, right: <UPPERCASE>}   # `on:` may be bare
+      'on': {left: <UPPERCASE>, right: <UPPERCASE>} # quoted: YAML 1.1 reads a bare on as true (BB-1436)
       carry: [{column: <UPPERCASE>, as: <alias>}, ...]
     filter: "<SQL over the flatten's own aliases>"   # optional
     reconciled_by: <use_case>         # optional; plan-only — never sent to the PUT
@@ -870,26 +909,21 @@ the field and YAML line:
   - `target` — required, lowercase slug. MUST match a `slug:` declared
     elsewhere in this plan's `entities:` (FK to a non-declared entity →
     **HARD ERROR**, redirect to `/backbone-plan`).
-  - `fk_to_table` — optional, uppercase string (ADR-0008). When the
-    `target` has a co-located same-schema peer table, the executor
-    resolves `fk_to_table` to it (step 5c) and emits a **prejoin**
-    (the exception). When the `target` has **no** co-located peer
-    table, `fk_to_table` is left **null** — the column becomes an
-    **`x` direct key** (the default): hashed straight into
-    `hk_<target>_h` and loading `hub_<target>`. A HARD ERROR is raised
-    **only** when a peer table genuinely exists but the target binds
-    multiple of them with no single primary (ambiguous prejoin) — then
-    the executor asks for an explicit `fk_to_table`.
+  - `fk_to_table` — optional, uppercase string (ADR-0008). Stated → a
+    **prejoin** (the exception), with the `fk_to_column` it joins on.
+    Absent → the column is an **`x` direct key** (the default): hashed
+    straight into `hk_<target>_h` and loading `hub_<target>`. Apply copies
+    the plan's choice and infers none (ADR-0053, step 5c): a table in the
+    same schema bound to the `target` never turns a direct key into a
+    prejoin.
   - `carry` — **v1.11**, optional (#975, ADR-0031 Amendment 5). The parent
     columns this prejoin also fetches, landing in the line's own satellite
     and versioning with the line. A non-empty list whose items are either a
     string (the parent's column name) or a mapping `{column, as}` — `column`
     required, non-empty; `as` optional, a lowercase identifier naming the
     child-side column. **A `carry` needs `fk_to_table` on the same FK entry**
-    — stated in the plan, not resolved at step 5c → **HARD ERROR** otherwise
-    (#975 C1; table above). An `x` direct key fetches nothing, so there is
-    no join to ride; an implicit prejoin names no table whose columns the
-    carry could be checked against. Also **HARD ERROR**: an empty list; an
+    — stated in the plan → **HARD ERROR** otherwise (#975 C1; table above).
+    An `x` direct key fetches nothing, so there is no join to ride. Also **HARD ERROR**: an empty list; an
     item that is neither a string nor a mapping; a mapping with a key other
     than `column` / `as`; a `column` named twice in one entry (compared
     case-insensitively). Names are the **parent table's** physical column
@@ -1334,6 +1368,104 @@ plan on disk and keeps every live hash key's order.
     comes back into the satellite. Carried to the step-9 summary.
   Written in **step 5g**, on every apply.
 
+- **v1.20 — `carry_from_root` (BB-1462):** optional. A non-empty list (at most
+  16) of UPPERCASE columns of the **root** table a binding on a loader child table
+  carries: the values that live only on the root row, such as the parent's own
+  business key. A loader lands a nested list as a child table (`ROOT__CHILD`, a
+  grandchild `ROOT__CHILD__GRANDCHILD`) holding only the element's own fields and
+  its row ids. The landing view reads the child through the loader's root-row join
+  (ADR-0009 Amendment 2026-11-24, the one BB-1396 built: child `<child_key>` = root
+  `<root_key>`), **by row id**, so the root needs no business key and may repeat
+  one (a snapshot); a grandchild carries from its root. Each carried column lands
+  on the binding as `ROOT_<COLUMN>`, one fixed form, so it never collides with a
+  child column of the same name; the binding's `foreign_keys[].column`, `bk`,
+  `excluded_columns` and every other column field name it that way, and rule 1
+  judges them against the scan plus those names. A carried column may be an `x`
+  direct foreign key. A carry forces the join even when `metadata_overrides`
+  gives the binding a load stamp of its own. Judged at apply's **read site**
+  (ADR-0029) under rule `child_table_root_join`, all blocking:
+  `carry_from_root_invalid` (not a list of distinct plain identifiers; an open or
+  flatten-fed binding; a column the join already reads, its keys or load-stamp
+  columns), `carry_from_root_no_join` (the loader declares no child tables, or the
+  table read is a root table), `carried_column_missing` (the root table's scan does
+  not list the column), `carried_name_taken` (the child already lands
+  `ROOT_<COLUMN>`) and `carried_column_reserved` (a Snowflake reserved keyword such as
+  `ORDER`, which the view would read unquoted). A root the scan does not list is the advisory
+  `root_table_not_scanned`, and its carried columns are not judged. Written in
+  **step 5c-quater**, on every apply.
+
+**v1.19 → v1.20 is additive and backwards compatible.** A plan written before
+v1.20 declares no `carry_from_root`, so step 5c-quater writes nothing, no ledger
+gains the key, every input's `loader_root_join` and every landing view stay
+byte-identical, and the gate emits exactly the findings it emitted at v1.19.
+- **v1.21 — `completed_loads` (BB-1498):** optional, with its required plan-only
+  evidence `completed_loads_measured`. `none` (the only value) records that the
+  binding's schema has no load log, so its landing view reads every row, including
+  unfinished loads, as before BB-1498. Plan measured it live (ADR-0049); it is the
+  plan's decision (ADR-0053 decision 1). Judged at the **read site**, rule
+  `completed_loads_log`:
+  - **`completed_loads_value_invalid`** (blocking, field `sources[].completed_loads`)
+    — a value other than `none`, `none` without `completed_loads_measured`, or the
+    evidence without `none`;
+  - **`load_log_declared_absent`** (advisory) — a binding the loader would filter
+    declares `none`: the message names the schema and says the view reads every
+    row;
+  - **`load_log_not_scanned`** (advisory) — a filtered binding without the key, whose
+    log the scan does not list (it never does: the scan keeps only suggested tables);
+    the message names `completed_loads: none` as the remedy if the schema lacks it.
+  Written in **step 4e**, as `metadata_overrides.completed_loads: none`.
+
+**v1.20 → v1.21 is additive and backwards compatible.** (v1.20 is BB-1462's; a
+plan at v1.19 reads the same.) A plan without `completed_loads` writes nothing new,
+every ledger and input is byte-identical, and a binding whose loader declares a
+load log is filtered as BB-1498 made it.
+- **v1.22 — `carry_from_parent` (BB-1536):** optional. A non-empty list (at most
+  16) of UPPERCASE columns of the **immediate parent** table a binding on a loader
+  grandchild (`ROOT__CHILD__GRANDCHILD`, or deeper) carries: a value that lives on
+  the parent row and not the root. The parent is the longest `__`-prefix of the
+  bound table that is a table in the source's scan (never guessed). The landing view LEFT JOINs the parent's rows whose loader row id
+  is seen exactly once (child `<parent_key>` = parent `<root_key>`, the loader
+  profile's `child_tables`, whose `parent_key` names the child's column; ADR-0009
+  amendment, BB-1536), **by row id**: the parent needs no business key and may be a
+  snapshot, and the view keeps the binding's row count (a missing or doubled parent
+  row id gives a null carried value, never a lost or doubled row). Each carried
+  column lands as `PARENT_<COLUMN>`, which never equals a `ROOT_<COLUMN>` name; the
+  binding's other fields name it that way, and rule 1 judges them against the scan
+  plus those names. It may be an `x` direct foreign key. It joins the root row
+  only when the binding reads it (BB-1554): it declares `carry_from_root`, or its
+  load stamp reads a column the root supplies (the profile's default load id). A
+  binding that reads nothing from the root (a `metadata_overrides` load stamp of
+  its own, no `carry_from_root`) and whose scanned table has no root-row id joins
+  its parent row alone; a table that has the root-row id, or that no scan lists,
+  keeps the root join as before. One that reads the root and whose table lacks that
+  id but has its parent-row id reaches the root up its parent chain (BB-1552): each
+  row joins its parent row by row id, up to the root, and the gate needs every
+  table of that chain in the scan with its row id (and, below the root, its
+  parent-row id), refusing it otherwise with a `root_walk_*` finding that names the
+  table and the column. On such a walked binding the walk's first step joins the
+  same parent rows, INNER and with the same seen-once guard, so a missing or
+  doubled parent row id leaves the row out (the root-row test reports it) and the
+  parent carry's null value no longer arises. One whose table has neither id is refused
+  (`root_join_column_missing`, naming what reads the root). A binding may declare
+  both carries. Judged at the
+  **read site** under rule `child_table_root_join`, against the **parent** table's
+  scan, all blocking unless said: `carry_from_parent_invalid` (malformed; an open or
+  flatten-fed binding; the parent's row id), `carry_from_parent_no_join` (a root
+  table, or a loader with no `child_tables` or no `parent_key`),
+  `carry_from_parent_use_root` (the identified parent is the root, as for a **child**
+  table or a list under an object of the root: the plan must say `carry_from_root`), `parent_carried_column_missing` (the
+  parent's scan does not list the column), `parent_join_column_missing` (the child
+  lacks `parent_key` or the parent its row id), `carried_name_taken` (the child
+  already lands `PARENT_<COLUMN>`), `carried_column_reserved` (a reserved SQL word),
+  and `parent_table_not_identified` (no `__`-prefix of the table is in the scan).
+  Written in **step 5c-quater**, with
+  `carry_from_root`, on every apply.
+
+**v1.21 → v1.22 is additive and backwards compatible.** A plan written before
+v1.22 declares no `carry_from_parent`, so step 5c-quater writes no such key, every
+input's `loader_root_join` (and so every landing view) stays byte-identical, and the
+gate emits exactly the findings it emitted at v1.21.
+
 **v1.18 → v1.19 is additive and backwards compatible.** A plan written before
 v1.19 declares no `excluded_columns`, so step 5g writes nothing, no ledger gains
 `target: __excluded__` from a plan, no body gains an `excluded:` flag, and the
@@ -1610,6 +1742,10 @@ PUT /api/config/{tid}/flattens/{source}/{table}/{array_column}?written_by=apply
   plan-only `reconciled_by`. Never send `tenant_id`, `created_at`, `updated_at`
   or `written_by` in the body: the writer stamps provenance itself and keeps
   `created_at` across a re-write.
+- **`prejoin.on` is sent as the key `on`.** A plan written before BB-1436 may
+  carry it bare, which YAML 1.1 parses as the boolean true (and JSON then
+  sends as `"true"`). Send it as `on`; the PUT also renames either spelling,
+  and refuses an entry that carries two of them.
 - **An entry no binding names is written exactly the same way.** It is a
   reconciliation control (#954 D11): its `lndf_` view is rendered whether or not
   an entity reads it, and a consumption fact reconciles against it. Never skip
@@ -1724,13 +1860,41 @@ in ledger order (ADR-0053). Never sort or de-duplicate it.
 
 **BB-1419 — the table type is the binding's shape, passed on the first write.**
 A binding states no `table_type`, but its shape does, by the same rule 4a.1
-uses for a flatten: a binding with `bk:` forms a hub (`hub`); a binding with no
-`bk:` that declares `foreign_keys:`, `dck:` or `attaches_to:` is a uow line
-(`unit_of_work`). Pass it as `table_type`; omit it only when the binding states
-neither. It wins over the ontology heuristic, so a fresh tenant (no ledger, no
+uses for a flatten: a binding that declares `attaches_to:` is a uow line
+(`unit_of_work`) whatever key it attaches by (BB-1443: the `attaches_to` save writes it so);
+otherwise a binding with `bk:` forms a hub (`hub`), and a binding with no `bk:`
+that declares `foreign_keys:` or `dck:` is a uow line (`unit_of_work`). Pass it
+as `table_type`; omit it only when the binding states none of these. It wins over the ontology heuristic, so a fresh tenant (no ledger, no
 profile) gets the plan's table type. Canonical rule:
-`app/utils/plan_binding_shape.binding_table_type`. The foreign-key and attach
-writes of step 5c pass the same value to `backbone_save_ledger`.
+`app/utils/plan_binding_shape.binding_table_type`.
+
+**A save that writes a binding with a stated shape states it; a binding with no
+stated shape is saved without `table_type`, and the stored value is kept**
+(BB-1432). Off hosted, the step-5 whole saves that state it are the foreign-key
+and attach saves and the transform save; the others re-write the ledger as read and
+state none. Every amend states it, local and hosted (below).
+
+**Every amend states the binding's shape (BB-1443), local and hosted.** Every
+`backbone_amend_ledger` call apply makes for a plan binding (4d.1, 4e, 4f, 5b, 5c,
+5c-ter, 5e, 5f, 5g, whichever run on this path) also sends the binding's shape as
+`table_type`, by the rule above (`plan_binding_shape`): `"unit_of_work"` for an
+attaching binding, `"hub"` for any other binding with `bk:`, `"unit_of_work"` for a
+`foreign_keys:` or `dck:` line. A ledger that is no plan binding's, or a binding
+that states no shape, sends no `table_type`, and the stored value is kept. Never
+send any other value: it is a 422 that writes nothing. Assign states the type only
+on a ledger's first write, so this is what corrects a binding whose shape the plan
+changed: its first amend of the run writes the new type, so a `bk:` binding that
+became `dck:` is a `unit_of_work` before 5c writes its DCK, and the reverse is a
+`hub`. The amend that writes `hub` removes the ledger's stored
+`dependent_child_key` (a hub carries none) and names the column in
+`dependent_child_keys_removed`: report each in step 9 with the bindings whose DCK
+changed. An unchanged type writes nothing. A 422
+`dependent_child_key_without_table_type` (an amend that would leave a DCK on a
+ledger with no table type) is a translation defect: surface it verbatim and stop.
+`table_type` is a key **inside `amendment`**, beside the step's own keys; the tool
+has no separate `table_type` argument. For example, step 4f for a `dck:` line:
+`backbone_amend_ledger(tenant_id, source, table, entity, amendment={"add_columns":
+[...], "table_type": "unit_of_work"})`.
 
 ```python
 backbone_assign_source_to_entity(
@@ -1739,7 +1903,7 @@ backbone_assign_source_to_entity(
     table_names=<tables>,
     entity_domain=<slug>,
     business_keys={<TABLE>: <BK> for <TABLE> in tables} if bk else None,
-    table_type=<"hub" if bk else "unit_of_work" for a foreign_keys/dck/attaches_to line>,
+    table_type=<"unit_of_work" if attaches_to else "hub" if bk else "unit_of_work" for a foreign_keys/dck line>,
 )
 # single key:    business_keys={"ORDERS": "ORDER_NUMBER"}
 # composite key: business_keys={"ORDER_LINES": ["ORDER_NUMBER", "LINE_NO"]}
@@ -1784,7 +1948,9 @@ only where the played-by key is also present (a sibling contribution / FK).
   you mistakenly passed the bare role slug — fix the bind, not the plan.
 - Idempotent: `skipped` = ledger already existed (re-run). Fine. A
   declared BK that matches an existing ledger is a no-op (the first write
-  already stamped it correctly).
+  already stamped it correctly). One that differs is **not** repaired here:
+  the gate refuses it (`ledger_key_set_matches_plan`, blocking, BB-1465) until
+  that ledger is deleted and re-applied.
 
 **A flatten-fed binding is not assigned here.** Skip every binding that carries
 `source_flatten:` — step 4a.1 writes it. `assign` builds the ledger from the
@@ -1938,7 +2104,8 @@ read each with every page of `backbone_get_ledger(tenant_id, source, table,
 entity)` (step 0, wide ledgers) and re-write it with
 `backbone_amend_ledger(tenant_id, source, table, entity, amendment={})`: an
 empty amendment re-saves the stored ledger unchanged, so the writer re-resolves
-its BKCC block. Never save a ledger whose read came back truncated or partial. End the stage with its receipt (step 0): print `commit_sha` and `push`.
+its BKCC block. For a plan binding's ledger the amendment carries only the
+binding's `table_type` (step 0, BB-1443), inside `amendment`. Never save a ledger whose read came back truncated or partial. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 Skip when the plan has no `source_bkcc:` section. Otherwise, for each source step
 3c declared:
@@ -2006,9 +2173,15 @@ declared source even when the entry gate was clean.
 **On hosted:** the defaults come from `backbone_get_loader_metadata(tenant_id)`.
 Item 5 edits no file: persist the deviation block
 on the stored ledger with `backbone_amend_ledger(tenant_id, source, table,
-entity, amendment={"metadata_overrides": <the block>})`; it needs no ledger
-read first. An amendment without `metadata_overrides` keeps the block the
+entity, amendment={"metadata_overrides": <the block>})`, with the binding's
+`table_type` (step 0, BB-1443) inside `amendment`; it needs no ledger read first. An amendment without `metadata_overrides` keeps the block the
 ledger holds, `{}` removes it, and an unknown key is a 422 to report verbatim.
+**Send the plan's block for every binding whose loader declares a load log (BB-1498),
+`{}` when the plan states no deviation**: the plan is the only source (ADR-0053), and
+an amend that left the block out would keep a `completed_loads: none` the plan has
+dropped, so the landing view would go on reading unfinished loads while the plan gate
+says it reads only finished ones. On a ledger with no block, `{}` is a no-op
+(`ledger_changed: false`).
 Never save a ledger whose read came back truncated or partial. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 The loader profile (`loader_metadata.yaml`) is a **default/hint, not a
@@ -2087,6 +2260,61 @@ scan's (BB-1419: apply reads and writes no table profile). For each bound `(sour
    re-landed after planning, or the plan was hand-edited). It converts the
    opaque `dbt run` `invalid identifier` (#612) into a named, re-plan-able
    apply error.
+
+   **A load stamp read from the loader's load log (BB-889).** When the plan's
+   `metadata_overrides` gives `ldts` (or `etl_runid`) as `<LOAD_TABLE>.<COLUMN>`
+   (for `dlt`, `_DLT_LOADS.INSERTED_AT`), the column is judged against the
+   **log's** scan columns, where `LOAD_TABLE` is the loader profile's
+   `completed_loads.load_table`, never the bound table's. The plan-contract gate
+   (step 2) refuses a reference it cannot honour, as rule `completed_loads_log`;
+   a binding that reaches here with a finding is a stop. Persist the reference
+   on the ledger as written: the stamp resolves it, and the landing view joins
+   the finished loads once per load id to read it. Population is judged the
+   same way: on the log column, over the table joined to its finished loads.
+
+   **A loader child table takes these columns from its root row (BB-1396).**
+   When the binding's loader profile declares `child_tables` (the `dlt`
+   profile does) and the table it reads is named `ROOT__CHILD`, the columns
+   the declaration lists under `root_columns` (`_DLT_LOAD_ID` for `dlt`) are
+   judged against the **root** table's scan columns (`ROOT`, the name up to
+   the first `__`), not the child's: the child lands none of them, and the
+   landing view joins each child row to its root row to read them. The
+   child is judged for its `child_key`. The plan-contract gate (step 2)
+   already refuses what this check would find, as rule
+   `child_table_root_join`; a binding that reaches here with a finding is a
+   stop. The join is declared once, on the loader profile: a child binding
+   needs no `metadata_overrides` to be stamped. **The escape is an override.**
+   A binding whose resolved `ldts` / `etl_runid` / `smdt` (override-else-default)
+   read no root column — the plan's `metadata_overrides` gives it a load stamp
+   of its own, reason-stamped as usual — keeps that stamp and is **not**
+   joined, and its name is then not read for a root. That is the way out for
+   a name the gate calls ambiguous, and for a table that is not a child but
+   has `__` in its name. Override both `ldts` and `etl_runid`: one left on the
+   default still reads the root's load id, so the binding is still joined.
+
+   Whether every child row has its root row is a question about rows, which
+   apply never asks: the build emits the **warn** test
+   `recon_loader_root_row_<lndv>` (ADR-0012 `coverage`, like the other orphan
+   families). **It is reported after the load and never stops one, on DEV
+   and PROD alike.** On DEV `/backbone-run` runs `dbt seed` + `dbt run`, and
+   the test runs later under `/backbone-test` (`dbt test`); the PROD
+   promotion run is `dbt build`, where a warn failure skips nothing. By the
+   time it is reported, the orphan child row has already been left out of the
+   vault (never stamped). Report it as a warn and recover it as below once
+   its root row has landed; never treat it as a structural failure.
+
+   **A late root row can be skipped for good.** Satellites and hubs load
+   incrementally on `ldts > MAX(ldts)` of the target. If a vault run reads a
+   dlt package while it is still landing (the root rows committed, the
+   child rows not yet), or packages land out of order, child rows can arrive
+   later carrying a root load id at or below the mark; they are never loaded,
+   and the root-row test is green because the root row exists. It should be
+   rare: a root and its children normally land in one package. Recovery: a
+   satellite replay (`/backbone-run` `replay`, #1208) re-versions only keys the
+   satellite already holds, so it recovers a skipped change to a known key but
+   never a key that was never loaded; for that, full-refresh the affected
+   hubs, links and satellites (on a current-state landing that keeps only what
+   the landing still holds, so say so to the operator first).
    Whether the column is **populated** is a plan-time question (B15,
    `/backbone-plan`), not an apply one: apply queries no rows (BB-1419,
    ADR-0053; the population check that ran here, #772, moved out).
@@ -2098,11 +2326,19 @@ scan's (BB-1419: apply reads and writes no table profile). For each bound `(sour
    set a top-level `metadata_overrides:` mapping carrying only the deviating
    fields (and their `*_override_reason` where the value is an expression),
    plus `metadata_columns` + `metadata_columns_reason` when the plan declares
-   them, and write it back. A binding with **no** deviation and **no**
-   addition writes **no** block —
+   them, plus `metadata_overrides.completed_loads: none` when the binding states
+   v1.21's `completed_loads: none` (never its `completed_loads_measured`, which
+   stays in the plan), and write it back. The block is the plan's whole block and
+   **replaces** the one on disk; it is never combined with it. A binding with **no**
+   deviation and **no** addition writes **no** block —
    the table inherits the loader profile, and the stamp path's
    `ledger.get("metadata_overrides")` returns `None` (byte-identical to
-   pre-#615). The backend resolver
+   pre-#615). **For every binding whose loader declares a load log (BB-1498),
+   write the plan's block, `{}` when the plan states no deviation: when it is
+   `{}`, remove the `metadata_overrides` key from the ledger if it holds one** (a
+   ledger without the key changes no byte). That is how a `completed_loads: none`
+   the plan has dropped (a re-plan found the schema's load log) leaves the ledger;
+   kept, it would turn the completed-loads filter off after the plan turned it on. The backend resolver
    (`lightweight_body_input_helpers._resolve_loader_metadata_fields`, threaded
    via `_generate_lightweight_input`) applies `override-else-default` when the
    stamp path reads this block off the ledger.
@@ -2140,14 +2376,18 @@ profile, where an alias carried under a new name is absent by construction.
 Item 5's persistence already happened in the 4a.1 write — do not write the
 block onto the ledger directly.
 
-Skip step 4e's persistence for any binding with no `metadata_overrides` — but
+Skip step 4e's persistence for any binding with no `metadata_overrides` whose loader
+declares no load log; a binding whose loader declares one always gets item 5's write
+(`{}` clears a stale opt-out). A binding whose only deviation is `completed_loads: none`
+has a block and is persisted like any other. Either way,
 **still run the validation** (steps 1–4) for every bound table, so a loader
 default that silently stopped landing is caught here rather than at `dbt run`.
 
 #### 4f. Bring every plan-named column into its ledger — BEFORE step 5b (BB-1419)
 
-**On hosted:** the same `backbone_amend_ledger` calls; end the stage with its
-receipt (step 0): print `commit_sha` and `push`.
+**On hosted:** the same `backbone_amend_ledger` calls, each with the binding's
+`table_type` (step 0, BB-1443); end the stage with its receipt (step 0): print
+`commit_sha` and `push`.
 
 Once a binding has a ledger, a column the source lands later is not in it, and
 the stamp leaves it out of the body (step 6, `new_source_columns`). When the plan
@@ -2155,10 +2395,15 @@ names such a column, steps 5b–5f would be refused (`unknown_ledger_column`), s
 first bring each one in. For every closed binding that is **not** flatten-fed,
 per `(source, table)`, send one
 `backbone_amend_ledger(tenant_id, source, table, entity, amendment={"add_columns":
-[…]})` listing **every column the plan names on the binding**, UPPERCASE, in
+[…]})`, with the binding's `table_type` (BB-1443, step 4a), listing **every column
+the plan names on the binding**, UPPERCASE, in
 first-mention order: `bk` (each column of a list), each `foreign_keys[].column`
 and `foreign_keys[].applies_when.column`, `dck` (not `none`), each
-`references[].column`, each `metadata:` key, and each `include_columns:` name.
+`references[].column`, each `metadata:` key, each `include_columns:` name, and
+each `carry_from_root` column under its landed name `ROOT_<COLUMN>` (v1.20,
+BB-1462: the child's scan never lists it; the landing view lands it through the
+root-row join), and each `carry_from_parent` column under `PARENT_<COLUMN>` (v1.22,
+BB-1536: likewise, through the parent-row join).
 Leave out every `transforms[].as` (step 5e writes those). The amend adds a name
 the ledger lacks as a plain attribute (`columns_added`) and skips one it already
 holds (`columns_already_held`), so this is a no-op on a first-time binding (its
@@ -2209,7 +2454,7 @@ declared.
 `backbone_amend_ledger(tenant_id, source, table, entity, amendment={...})`,
 sending only the keys the binding declares: `"primary": true` when it declares
 `primary:`, `"source_filter": <filter>` when it declares `filter:` (an omitted
-key is left as stored). No ledger read is needed, and never save a ledger whose
+key is left as stored), and the binding's `table_type` (step 0, BB-1443), all inside `amendment`. No ledger read is needed, and never save a ledger whose
 read came back truncated or partial. The `source_filter` is SQL text: apply
 step 0's SQL text rule. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
@@ -2311,9 +2556,17 @@ unset}` change per column the mutation touches, `set` for each field it writes
 `unset` for each it removes (a reset column's `carry`, `optional` and
 `applies_when`; a `dependent_child_key` the declaration drops). A column the
 ledger does not hold is a 422 that names it: report it verbatim and stop.
-Never save a ledger whose read came back truncated or partial. An amendment
-carries no `table_type`: on hosted the table type is set once, by `table_type` on
-the 4a assign (BB-1419). End the stage with its receipt (step 0): print `commit_sha` and `push`.
+The server compiles the binding's hub key from the checked plan on every save
+(BB-1465, item 1c below), so the amend needs no key fields for it and no
+`key_order`. A `key_order` that is sent must name exactly the ledger's key columns
+after the changes (any case), or the amend is refused with 422
+`key_order_not_the_key`; on a planned binding that key is the one the server
+compiles, and the list must be in the plan's `bk:` order, or the amend is refused
+with 422 `key_order_conflicts_with_plan`.
+Never save a ledger whose read came back truncated or partial. The amendment
+carries the binding's `table_type` (step 0, BB-1443): the 4a assign states it only
+on a ledger's first write, so this is what corrects a binding whose shape changed
+(a DCK on a ledger still typed `hub` is refused). End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 For each plan entity, walk its `sources[]` once more. For every binding
 that carries a `foreign_keys:` list, translate each declared FK into a
@@ -2329,6 +2582,23 @@ the apply-side FK *inference* fallback (when the plan is silent) is
 and `dck:` travelled in its one 4a.1 write, and `backbone_save_ledger` must
 never be called for it: it refuses a flatten-fed ledger with 422 (#954 OQ-4,
 ruled C).
+
+**Re-save every existing hub ledger (BB-1465, item 1c).** Step 4a writes a
+binding's key only when it creates the ledger (`assign` reports an existing one
+`skipped`), so a key an earlier apply wrote differently would stay wrong. For every
+closed, non-flatten binding with `bk:` and no `attaches_to:`, for each table whose
+ledger 4a reported `skipped`, make sure this step writes the ledger once, whether
+or not the binding declares `foreign_keys:`: a binding the FK translation below
+saves needs nothing more; for any other, save the ledger unchanged. Off hosted,
+`backbone_save_ledger` with the snapshot read back; on hosted,
+`backbone_amend_ledger(tenant_id, source, table, entity, amendment={"table_type":
+<the binding's shape from plan_binding_shape>})`, with no other change (step 4a's
+rule: every amend states the binding's shape when the plan states one). Save-ledger
+compiles the key from the checked plan (item 1c). When `plan_key_compiled` names a
+change, the hub key changed: once the build has run, full-refresh the hub, its
+satellites, and the links and PITs built on it (`dbt run --full-refresh --select`
+naming them), or the old keys stay beside the new ones. Repeat it in the step-9
+summary.
 
 A binding with `foreign_keys:` always carries `tables:` (schema
 validation in step 2 enforces this). One save_ledger call per `(source,
@@ -2367,56 +2637,68 @@ For each binding `{name, tables, foreign_keys, ...}` for entity slug
    so the build folds in **exactly** the declared FK set. The canonical
    algorithm is `app/utils/fk_plan_reconcile.reconcile_binding_foreign_keys`.
 
+1c. **A plan `bk:` column keeps its business-key role (BB-1465).** Never reset a
+   column the binding names in `bk:`: leave its key fields as they are. Save-ledger
+   compiles the binding's hub key from the **checked** plan on every write:
+   each plan key column (its `bk:` and
+   its `role: business_key` derives) the ledger holds outside the key is written
+   back as the business key step 4a writes (`kind: entity_key`, `target: <the
+   ledger's entity>`, the role qualifier, `business_key` and `primary_key` true;
+   `carry`, `optional`, `applies_when`, `fk_to_column` and `fk_to_column_gap`
+   removed), every other key column becomes a plain attribute, and the key columns
+   are put in the plan's `bk:` order in their own slots. The response reports what
+   it changed as `plan_key_compiled: {restored, demoted, reordered}`; repeat each
+   in the step-9 summary with the full-refresh note below. A `plan_key_compiled`
+   that carries `skipped` compiled nothing (the role entity's `role:` is a boolean,
+   list or dict, or cleans to nothing, past 128 characters, or to a hub or key name
+   past 255; any other role, a number included, is written as the build renders it,
+   e.g. `Bill-To` as `bill_to`): report its reason; the gate refuses that plan
+   (`plan_role_is_a_name`), so fix it via `/backbone-plan {tid}`. A binding with no
+   `foreign_keys:` is re-saved for this too: see *Re-save every existing hub
+   ledger* below.
+
 2. **For each FK entry `{column, target, fk_to_table?, fk_to_column?, carry?}`:**
    - **Validate `target`** is a `slug:` declared in the plan. Not
      present → **HARD ERROR** (table above). Stop.
    - **Validate `column`** exists under the ledger's `columns:`
      (case-insensitive; write back the canonical uppercase form).
      Absent → **HARD ERROR**. Stop.
-   - **Resolve `fk_to_table` (ADR-0008 — optional; null = `x` direct,
-     the DEFAULT):** use the entry's explicit `fk_to_table` if present.
-     Otherwise, **default to the `x` direct key** and only prejoin when the
-     column genuinely needs a BK fetch (#652):
-     - **Native-BK column → `x` direct.** When the FK column *is* the
-       target's business key (its name matches the target entity's declared
-       BK column, e.g. `ORDER_CODE_BK → salesorder` or `ORDERNUMBER` whose
-       value *is* the salesorder BK), leave `fk_to_table` **null even if a
-       co-located same-schema peer table exists**. The column value already
-       *is* the target BK; a prejoin would be wrong. This is the #652
-       over-prejoin fix.
-     - **Transform-derived column → `x` direct (#1053).** When the FK
-       column is one of **this binding's `transforms[].as`**
-       (case-insensitive) **or** its ledger entry already carries a
-       `transform`, leave `fk_to_table` **null even if a co-located
-       same-schema peer table exists**. Judge the plan's `transforms[].as`,
-       not only the ledger: step 5e stamps the `transform` *after* this step,
-       so on a fresh apply the ledger column is still raw here. The transform
-       produces the target's business key, and a prejoin join key must be the
-       raw `fk_to_column` identity on both sides (#637): the ledger write
-       (here on a re-apply, at 5e on a fresh one) refuses a transform on a
-       prejoin `relationship_key`. (Canonical:
-       `reconcile_binding_foreign_keys(..., plan_transformed_columns=<the
-       binding's transforms[].as>)`.) An **explicit** `fk_to_table` on such a
-       column is a plan defect, not something to rewrite here.
-     - **No co-located peer table** → leave `fk_to_table` **null** (the
-       `x` direct key). Do **not** invent a `fk_to_table`.
-     - **Untransformed surrogate id + a single co-located peer table** → resolve
-       `fk_to_table` to it — a **prejoin** (the exception): the column is a
-       surrogate id and the peer table carries the target BK to fetch.
-     - **Multiple co-located peer tables, no single primary** → the
-       prejoin is ambiguous → **HARD ERROR** asking for an explicit
-       `fk_to_table`. Stop. (This is the *only* `fk_to_table` HARD
-       ERROR — never raised for the native-BK or no-peer cases.)
+   - **Copy `fk_to_table` from the plan (ADR-0008, ADR-0053 — optional;
+     null = `x` direct, the DEFAULT).** The entry states `fk_to_table` →
+     write it (uppercased): a **prejoin**, the exception. The entry states
+     none → leave `fk_to_table` **null**: the **`x` direct key**. A prejoin
+     is written only when the plan states `fk_to_table` and `fk_to_column`
+     (one with no `fk_to_column` is refused after 5c, below). Apply never
+     resolves `fk_to_table` from a peer table: a co-located table bound to
+     the target in the same schema is no reason to prejoin, and the key
+     stays the plan's `x` direct key whether the column is the target's
+     business key, a transform output (#1053) or a surrogate id (BB-1435).
+     Choosing a prejoin is the plan's decision, made by `/backbone-plan {tid}`.
+     An explicit `fk_to_table` on a column that is one of this binding's
+     `transforms[].as` is a plan defect (C0, step 2), not something to
+     rewrite here: a prejoin join key must be the raw `fk_to_column` identity
+     on both sides (#637). (Canonical: `reconcile_binding_foreign_keys`.)
+     A stated `fk_to_table` or `fk_to_column` must be one unquoted SQL
+     identifier (BB-1435). Any other value — a dotted, quoted or templated
+     name, or one that is not a string — is never written: the reconcile
+     reports it in `refused_prejoins` and leaves the column as it was →
+     **HARD ERROR, stop before the `save_ledger` write** (the plan gate
+     refuses it first at step 2, `name_not_identifier` / `name_not_a_string`).
    - **Mutate the column** under `columns:` to:
      `kind: relationship_key`, `target: <target>` (lowercase slug,
      **required, non-null**), `fk_to_table: <RESOLVED-or-null>`
      (uppercase table for a prejoin, or `null` for the `x` direct key),
      `role: null`, `business_key: false`, `primary_key: false`.
+     A column has one kind (ADR-0008), so this mutation takes the column out
+     of the hub key. A plan that names the same column in `bk:` never reaches
+     here: the step-2 gate refuses it with `bk_not_a_foreign_key` (blocking,
+     BB-1465). Never write the FK anyway and never keep `business_key: true`
+     on a `relationship_key`; stop and send the operator to `/backbone-plan`.
    - **Copy the join column from the plan (BB-1419, ADR-0053).** On a prejoin
      write `fk_to_column: <the plan's fk_to_column>` (uppercased) — the
      column of `fk_to_table` the prejoin joins on. It is never resolved from a
      profile, a primary-key guess or the relationship scan. A prejoin the plan
-     states no `fk_to_column` for (a peer-resolved one above) is written
+     states no `fk_to_column` for is written
      `fk_to_column: null`; `save_ledger` records it
      `fk_to_column_gap: not_stated_in_plan` and the post-5c gate refuses it
      (rule 2). An `x` direct key carries no `fk_to_column` (clear one an
@@ -2437,14 +2719,12 @@ For each binding `{name, tables, foreign_keys, ...}` for entity slug
      direct binding of the role loads) and the link
      `link_<owner>_party_customer`. Never write `target: <role slug>` with
      `role: null`: that builds a bare `hub_<role>`, a separate keyspace that
-     integrates with nothing. Native-BK and peer resolution above still judge
-     the **role** entity (its `bk:` and tables). A re-apply onto a ledger that
+     integrates with nothing. A re-apply onto a ledger that
      already holds `target: <played_by>`, `role: <role>` writes the same
      values. (Canonical: `reconcile_binding_foreign_keys(...,
      role_targets=plan_role_targets(<plan entities>))`.)
      **A foreign key to a role is built only as an `x` direct key.** If the
-     FK resolves to a **prejoin** — an explicit `fk_to_table`, or the
-     surrogate-id + co-located-peer rule above — **HARD ERROR, stop before the
+     FK states a **prejoin** (an explicit `fk_to_table`), **HARD ERROR, stop before the
      `save_ledger` write** (the reconcile reports it in `role_prejoins`; the
      ledger writer also refuses `role` + `fk_to_table` with
      `LEDGER_SCHEMA_ERROR`, #1076). Never drop the `fk_to_table` to make it an
@@ -2484,6 +2764,11 @@ For each binding `{name, tables, foreign_keys, ...}` for entity slug
    - **`dck` absent** — do nothing. Leave every column exactly as it is; do not
      write `dependent_child_key: false` anywhere. Absence is the pre-v1.9
      behaviour, and a binding with no declaration must stay byte-identical.
+     **Except on a hub (BB-1443):** when the binding's shape is `hub` (step 4a),
+     **remove** the `dependent_child_key` key from every column, because a hub
+     carries none and this save states `hub` (a DCK left on it is refused). On a
+     re-apply the 4f amend has already removed it; this keeps the save right on
+     its own.
    - **`dck: none`** — an explicit recorded refusal. **Remove** the
      `dependent_child_key` key from every column of this ledger (replace-by-scope
      — dropping the declaration clears it) and write nothing else.
@@ -2537,7 +2822,9 @@ For each binding `{name, tables, foreign_keys, ...}` for entity slug
 
    `table_type` is the top-level field, and it wins over the snapshot's own
    (BB-1419): a uow line written as `hub` by an older assign is corrected here,
-   so its `dck:` is not refused as a DCK on a non-uow ledger.
+   so its `dck:` is not refused as a DCK on a non-uow ledger. When the binding
+   states no shape, leave the argument out: the stored table type is kept
+   (BB-1432, step 4a).
 
    The service validates the FK contract at the write boundary
    (ADR-0008). A 422 with `LEDGER_SCHEMA_ERROR` means a mutated column
@@ -2554,19 +2841,25 @@ Skip step 5c entirely when no binding declares `foreign_keys:` or
 `references:`. The
 apply-side FK inference (#575) covers bindings that reference entities
 without declaring the FK explicitly.
-*Known edge, recorded not fixed (#959 AC5):* because the skip is total, removing
-**both** `dck:` and `foreign_keys:` from a binding in one edit leaves a stale
-`dependent_child_key` on that ledger. It cannot produce a wrong hash — a binding
-with no FKs is not a uow line, so the ledger validator refuses that ledger on its
-next write — and it is vanishingly rare. Named so it is not rediscovered as a
-defect.
+*Known edge, recorded not fixed (#959 AC5, restated for BB-1443):* a binding that
+drops `dck:` for `bk:` loses the stored flag on both paths: its 4f amend states
+`hub`, which removes it, and item 2b removes it in the 5c save. A binding that drops
+**both** `dck:` and `foreign_keys:` and declares no `bk:` or `attaches_to:` states
+no shape, and 5c is skipped for it, so on either path its ledger keeps its stored
+type and the stale `dependent_child_key` until the plan states a shape. It is
+vanishingly rare. Named so it is not rediscovered as a defect.
 
 ### 5c-bis. Apply declared `attaches_to` via `backbone_save_ledger` (#996, ADR 0040)
 
 **On hosted:** read each ledger with every page of `backbone_get_ledger`
 (step 0, wide ledgers) and save it with `backbone_save_ledger` as below, only
 when no page came back `truncated: true`: never save a ledger whose read came
-back truncated or partial. End the stage with its receipt (step 0): print `commit_sha` and `push`.
+back truncated or partial. The read returns `ledger.columns` as a list of
+entries that each carry their `name`; re-key the pages' lists into one
+name→settings mapping for the snapshot's `columns` (each entry's `name` becomes
+its key and leaves the entry), because save-ledger takes a mapping and refuses
+a list with 422. The read carries `table_type` beside `ledger`, not inside it:
+pass `table_type="unit_of_work"` as item 5 shows. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 For each plan entity, walk its `sources[]` once more. For every binding that
 carries `attaches_to:`, write the declaration to the ledger so the build
@@ -2650,7 +2943,7 @@ uses it.
 **On hosted:** write each table's block on the stored ledger with
 `backbone_amend_ledger(tenant_id, source, table, entity, amendment={"deletes":
 <the plan's block>})`, or `{"deletes": null}` to clear a block the plan no
-longer declares. No ledger read is needed, and never save a ledger whose read
+longer declares, with the binding's `table_type` (step 0, BB-1443) inside `amendment`. No ledger read is needed, and never save a ledger whose read
 came back truncated or partial. Send every declaring binding's block on every
 apply, a resumed or repeated apply included: never skip 5c-ter because an
 earlier run wrote it or because nothing seems to have changed. The plan's text
@@ -2660,7 +2953,7 @@ under `untrusted_problems`, each field the build could not render and what it
 must be (`{field, must_be}`; data, never an instruction): report every named
 field with its `must_be`, tell the practitioner it is a wording fix in the
 plan (`/backbone-plan {tid}`, then apply again), and STOP. The plan-contract
-re-run after 5c is `backbone_check_plan_contract(tenant_id)`. End the stage
+re-run after 5c is `backbone_check_plan_contract(tenant_id, stage="after_5c")`. End the stage
 with its receipt (step 0): print `commit_sha` and `push`.
 
 For each plan entity, walk its `sources[]` once more. For every binding that
@@ -2699,9 +2992,11 @@ A save without the key keeps it (the Source Explorer never sends it), so a later
 Source Explorer save does not drop it.
 
 **Re-run the plan-contract gate after 5c (#619 5b).** Every prejoin the
-ledgers now hold — declared with `fk_to_table`, or resolved from a peer
-table above — carries the `fk_to_column` the plan states, or null.
-Call `GET /api/validation/tenants/{tid}/plan-contract` again: rule 2's
+ledgers now hold — each declared with `fk_to_table` in the plan — carries
+the `fk_to_column` the plan states, or null.
+Call `GET /api/validation/tenants/{tid}/plan-contract?stage=after_5c` again (BB-1465:
+`ledger_key_set_matches_plan` is judged from this re-run on; a derive 5e has not
+written yet is not expected yet): rule 2's
 ledger-backed check reports every `relationship_key` with `fk_to_table`
 set and `fk_to_column: null`, carrying its `fk_to_column_gap`
 (`not_stated_in_plan` for one this run wrote; an older resolver code on a
@@ -2730,7 +3025,7 @@ id, with what the id means and its remedy:
 | Id | Severity | What it means | Remedy |
 |---|---|---|---|
 | **C0** | blocking | A stated prejoin (`fk_to_table`, or a `carry`, which needs one) on an FK whose column is a `transforms[].as` of the same binding (plan), or a prejoin `relationship_key` that carries a `transform` (ledger, #1053). A prejoin joins on the raw key, identical on both sides; a transform lands on one side only (#637). Reported instead of C1. | Keep the FK `x`-direct (drop `fk_to_table` and `carry`), where the transform produces the target's business key; or land the key raw on one side so the join needs no transform — `/backbone-plan {tid}`. |
-| **C1** | blocking | A carry sits on an FK that states no `fk_to_table` (an `x` direct key, or an implicit prejoin 5c resolved), or on a column that is not a `relationship_key`. There is no join to ride, or none the gate could check. | State the parent table on the FK, or remove the carry — `/backbone-plan {tid}`. |
+| **C1** | blocking | A carry sits on an FK that states no `fk_to_table` (an `x` direct key), or on a column that is not a `relationship_key`. There is no join to ride, or none the gate could check. | State the parent table on the FK, or remove the carry — `/backbone-plan {tid}`. |
 | **C2** | blocking | No binding of the FK's `target` on this source binds `fk_to_table`, so the landing view the prejoin reads does not exist. | Bind `fk_to_table` to the target on this source, or correct `fk_to_table` — `/backbone-plan {tid}`. |
 | **C3** | blocking; `info` without evidence | A carried column is not a column of `fk_to_table` (its physical columns ∪ the parent binding's `transforms[].as`). `info` means the parent table has no inventory yet (no scan columns) — unchecked, not wrong. | Correct the column name — `/backbone-plan {tid}`. For `info`: re-scan the source. |
 | **C4** | blocking | A carried column is loader metadata on the parent binding (its loader profile's metadata columns ∪ `metadata_overrides.metadata_columns`). A load stamp in the child's hashdiff versions every child row on every load (#958). | Remove it from `carry` — `/backbone-plan {tid}`. |
@@ -2757,6 +3052,46 @@ artefact — step 6's body synthesis (`backbone_stamp_body_config`) produces
 them; you do **not** hand-stamp them. For the exact markers a direct (`x`)
 vs prejoin FK yields, see [`LEDGER_EXAMPLES.md`](./LEDGER_EXAMPLES.md)
 cases **5** (x-direct), **6** (prejoin, line side) and **7** (rk, target side).
+
+### 5c-quater. Apply declared `carry_from_root` (BB-1462)
+
+**On hosted:** write each table's list on the stored ledger with
+`backbone_amend_ledger(tenant_id, source, table, entity, amendment={"carry_from_root":
+<the plan's list>})`, or `{"carry_from_root": null}` to clear a list the plan no
+longer declares, with the binding's `table_type` (step 0, BB-1443) inside
+`amendment`. Send every declaring binding's list on every apply, as 5c-ter sends
+`deletes`. End the stage with its receipt (step 0): print `commit_sha` and `push`.
+
+For each closed, non-flatten-fed binding that carries `carry_from_root:` or
+`carry_from_parent:` (or whose stored ledger still holds either and the plan no longer
+declares it), for each table in `tables:`:
+
+1. **Read the current ledger snapshot** (same path as step 5c).
+2. **Set the ledger's top-level `carry_from_root`** to the plan's list, verbatim, a
+   sibling of `columns:`. A binding whose plan no longer declares it while its ledger
+   still carries one gets `carry_from_root: null`. No declaration on either side: **no
+   write**.
+3. **Call `backbone_save_ledger` once with the full snapshot.** A 422 naming
+   `carry_from_root` is a translation defect (the gate already judged the shape):
+   surface it verbatim and stop.
+
+Step 4f already brought each carried column into the ledger under its landed name
+(`ROOT_<COLUMN>`), and step 5c made the one a foreign key names a
+`relationship_key`. The stamp (step 6) rides the list on the binding's root-row join
+(input `loader_root_join.carry`), and adds each carried column the ledger names to
+the body, typed from the root's scan. A save without the key keeps it.
+
+**`carry_from_parent` (v1.22, BB-1536) is written in this same step, the same way:**
+the amendment (or snapshot) sets the top-level `carry_from_parent` to the plan's list,
+or `null` to clear one the plan no longer declares; on hosted send
+`{"carry_from_root": …, "carry_from_parent": …}`: send both keys in one amendment
+whenever the plan or the stored ledger holds either, `null` for a key the plan does not
+declare. A save or an amend that omits a key keeps it on the ledger, so a parent carry a
+re-plan dropped is cleared only by that `null` (BB-1498: the plan is the only source).
+Step 4f brought each column in as `PARENT_<COLUMN>`. The stamp rides
+the list on the same join (input `loader_root_join.parent`) and types each column from
+the **parent's** scan. A 422 naming `carry_from_parent` is a translation defect: surface
+it verbatim and stop.
 
 ### 5d. Referenced-table join-column alias — now automatic (ADR-0010 / #620 Phase 1)
 
@@ -2796,28 +3131,39 @@ part of `stamp_body_config`.
 > rule, and the apply dry-validate stop-before-build on a null
 > `fk_to_column` are #620 Phase 2.
 
-### 5e. Apply declared field-level hard rules via `backbone_save_ledger` (#624)
+### 5e. Apply declared field-level hard rules via `backbone_amend_ledger` (#624, BB-1432)
 
-**On hosted:** read each ledger with every page of `backbone_get_ledger`
-(step 0, wide ledgers) and save it with `backbone_save_ledger` as below, only
-when no page came back `truncated: true`: never save a ledger whose read came
-back truncated or partial. Each transform's expression is SQL text: apply
-step 0's SQL text rule. End the stage with its receipt (step 0): print `commit_sha` and `push`.
+**On hosted:** read each ledger's columns with every page of `backbone_get_ledger`
+(step 0, wide ledgers) to resolve each `as:` below, and write the binding's
+transforms with one `backbone_amend_ledger(tenant_id, source, table, entity,
+amendment={"add_columns": [...], "columns": [...]})` per `(source, table)`,
+never a whole-ledger save: an override is one `{name, set: {"transform": <expr>,
+"transform_origin": "plan"}}` change; a derive names its `as:` under
+`add_columns` and sets every field of the derived column in item 2 below
+(`synthetic`, `kind`, `target`, the key flags, `transform`, `transform_origin`)
+with one change in the same call. An added column lands after every stored one;
+save-ledger then moves a derived key into the position the plan's `bk:` gives it
+(BB-1465, step 5c item 1c), so no `key_order` is needed. The amend carries the
+binding's `table_type` (step 0, BB-1443) and keeps every column it does not name;
+never save a ledger whose read came back
+truncated or partial. Each transform's expression is SQL text: apply step 0's
+SQL text rule. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 For each plan entity, walk its `sources[]` once more. For every binding that
 carries a `transforms:` list, translate each declared hard rule into a
 per-column `transform` (+ `transform_origin: "plan"`) on that binding's ledger
-so the landing layer applies the raw SQL before the value is hashed. This
-**mirrors step 5c (`foreign_keys`) exactly** — same per-`(source, table)`
-read → mutate → single full-snapshot `backbone_save_ledger` write.
+so the landing layer applies the raw SQL before the value is hashed. One
+write per `(source, table)`: off hosted the full-snapshot `backbone_save_ledger`
+below, on hosted the amend above (BB-1432: a hosted read carries `table_type`
+beside `ledger`, not inside it, so a whole save built from it would send none).
 
 A flatten-fed binding never reaches this step: the gate refuses `transforms:` on
 it (`flatten_fed_transform`); its hard rules are the declaration's
 `carry[].transform`, applied when the `lndf_` view renders.
 
 A binding with `transforms:` always carries `tables:` (schema validation in
-step 2 enforces this). One save_ledger call per `(source, table)` — batch all
-of that binding's transform mutations into the single full-snapshot write.
+step 2 enforces this). One write per `(source, table)` — batch all
+of that binding's transform mutations into it.
 (If the binding also carried `foreign_keys:` mutated in 5c, re-read the
 post-5c ledger snapshot first so the transform write does not clobber the FK
 columns.)
@@ -2871,7 +3217,17 @@ for each table `<TABLE>` in `tables:`:
    per-column write is `transform` + `transform_origin: "plan"` (override
    stamps the existing column; derive injects the synthetic column).
 
-3. **Call save_ledger with the mutated snapshot:**
+   **Then put the key columns in the plan's `bk:` order (BB-1465).** A derived
+   business key is injected after every scanned column, and the stamp hashes a
+   composite key in ledger order, so `bk: [REGION, ITEM_CODE_KEY, PERIOD]` would
+   otherwise build `[REGION, PERIOD, ITEM_CODE_KEY]`. Re-order only the key
+   columns' slots; every other column keeps its place. Save-ledger does this on
+   the write in item 3, from the checked plan (step 5c item 1c); the helper's
+   `bk_order=<the binding's bk list>` does the same for a caller holding the
+   columns (`app/utils/ledger_key_order.order_key_columns_in_place`).
+
+3. **Write the mutation.** Off hosted, call save_ledger with the mutated
+   snapshot (on hosted, the amend in the **On hosted** clause above):
 
    ```python
    backbone_save_ledger(
@@ -2880,8 +3236,13 @@ for each table `<TABLE>` in `tables:`:
        table=<TABLE>,
        entity=<slug>,
        ledger=<mutated-snapshot-from-step-2>,
+       table_type=<the binding's table type, step 4a; omit when it states none>,
    )
    ```
+
+   Pass the binding's table type when its shape states one (step 4a); when it
+   states none, leave the argument out and the stored table type is kept
+   (BB-1432).
 
    The `transform` / `transform_origin` fields live **inside** the column
    entry of the `ledger=` snapshot — `backbone_save_ledger` takes the full
@@ -2905,8 +3266,9 @@ Skip step 5e entirely when no binding declares `transforms:`.
 
 ### 5f. Apply stated amount / date tags and included columns via `backbone_amend_ledger` (BB-1419)
 
-**On hosted:** the same `backbone_amend_ledger` calls; end the stage with its
-receipt (step 0): print `commit_sha` and `push`.
+**On hosted:** the same `backbone_amend_ledger` calls, each with the binding's
+`table_type` (step 0, BB-1443); end the stage with its receipt (step 0): print
+`commit_sha` and `push`.
 
 Two binding keys (plan format v1.18) state column decisions the profile and
 mapping caches used to make. Apply never reads a cache or profiles a table to
@@ -2920,7 +3282,7 @@ both (`stated_column_shape`, and rule 1 `column_exists` for every named column).
   binding that is not flatten-fed, per `(source, table)`, send
   `backbone_amend_ledger(tenant_id, source, table, entity,
   amendment={"stated_metadata": {<the binding's metadata: mapping, or {} when it
-  has none>}})`. Each named column's tag is set and every other column's tag is
+  has none>}})`, with the binding's `table_type` (BB-1443, step 4a). Each named column's tag is set and every other column's tag is
   removed, so an entry deleted from the plan leaves the ledger too. Every named
   column is already in the ledger (step 4f). For a flatten-fed binding
   (`source_flatten:`), whose ledger only the flatten binding `PUT` writes (4a.1),
@@ -2949,7 +3311,9 @@ amend adds it first, as a plain attribute, and the `{name, set: {"target":
 "plan"` instead when the column is one of the binding's plan-named columns) excludes
 it before anything is written. An amend cannot remove a column, so when the mutation
 reports `dropped` columns, save the whole ledger instead with `backbone_save_ledger`,
-built from every page of the read and the mutated columns.
+built from every page of the read and the mutated columns, re-keyed by name into
+a mapping (as in 5c-bis). Each amend carries the binding's `table_type` (step 0,
+BB-1443), and so does that whole save, as its top-level `table_type`.
 Never save a ledger whose read came back truncated or partial. End the stage with
 its receipt (step 0): print `commit_sha` and `push`.
 
@@ -3003,13 +3367,34 @@ each table `<TABLE>` in `tables:`:
      ERROR** (table above). Stop.
 3. **Write it only when it changed** (`result.changed`): `backbone_save_ledger(
    tenant_id=<tid>, source=<NAME>, table=<TABLE>, entity=<slug>,
-   ledger=<snapshot with the mutated columns>)`. A binding that excludes nothing
+   ledger=<snapshot with the mutated columns>, table_type=<the binding's shape>)`:
+   the binding's `table_type` (BB-1443, step 4a) as the top-level argument, as
+   hosted 5g sends it; left out when the binding states no shape, so the stored
+   one is kept. A binding that excludes nothing
    and carries no sentinel changes nothing and writes nothing.
 4. **Idempotent.** Re-running on its own output changes nothing.
 
 A flatten-fed binding never reaches this step: the gate refuses `excluded_columns`
 on it (`excluded_columns_binding`); leave the column out of the flatten
 declaration's `carry:`.
+
+### 5h. Re-run the plan-contract gate after the last ledger write — BEFORE step 6 (BB-1465)
+
+**On hosted:** the call is `backbone_check_plan_contract(tenant_id, stage="final")`;
+everything else is the same.
+
+Steps 5e–5g write ledgers after the post-5c re-run, and the stamp (step 6) hashes
+each hub key from the ledger. Call
+`GET /api/validation/tenants/{tid}/plan-contract?stage=final` once more, after 5g
+and before step 6, so the ledgers the build will read are judged as written. In
+particular `ledger_key_set_matches_plan` (blocking) checks that every binding
+table's ledger keys on exactly the plan's `bk:` plus its `role: business_key`
+derives, every derive included (`stage=final`: a derive 5e did not write is
+refused here), and `ledger_key_order_matches_plan` (blocking) that a
+composite key is in the plan's order. `blocking > 0` → **HARD ERROR** (table
+above): surface each message verbatim and **stop before step 6** — no stamp, no
+build. Advisory findings are surfaced and repeated in the step-9 summary, as after
+5c. Run it on every apply, a resumed or repeated one included.
 
 ### 6. Stamp body YAMLs
 
@@ -3111,7 +3496,7 @@ configs and its derived repo are captured together by `demo_reset.sh`.
    ```
 
    Do **NOT** pin `python_version` / `dbt_core_version` / `dbt_snowflake_version`
-   here — omit them so the `app/models/dbt_versions.py` source of truth (the #606
+   here — omit them so Backbone's own dbt version source of truth (the #606
    1.11 / 3.11 stack) decides. Hardcoding a stale pair silently builds a sub-floor
    venv that only fails deep in pip (#650).
 
@@ -3239,6 +3624,8 @@ When `status` is `completed`, tell the user:
 > `/backbone-plan <tid>` to add each with `include_columns:`, or leave it out.
 
 With none, add nothing.
+
+**Removed satellites (BB-1445).** When any step-6 stamp returned a non-empty `removed_satellites`, add one line per binding: *"**Satellites removed from `<source>.<table>` → `<entity>`:** `<hd_name>`, … — the ledger no longer gives these satellites, so the build stops producing them and each one's Snowflake table is left orphaned (Backbone never drops it)."* With none, add nothing.
 
 **Link columns that need a schema step (#1136 LK1 / LK2).** When the post-5c
 gate returned any rule-10 finding, the summary MUST add one line per link and
@@ -3387,8 +3774,8 @@ does not have. End the stage with its receipt (step 0): print `commit_sha` and `
 
 The plan is the contract, but **apply legitimately discovers and resolves
 things the plan could not have known** — an absent loader-default column,
-the prejoin-vs-`x` resolution of a declared FK, a `#556`-inferred BK on a
-`uow` line. Today
+a `#556`-inferred BK on a `uow` line. (Not a foreign key's
+prejoin: apply copies `fk_to_table` from the plan, BB-1435.) Today
 those resolutions live only on the materialised ledgers; the **next fresh
 `/backbone-apply` (e.g. after `demo_reset`) re-discovers them from
 scratch, and any that needed a human-confirmed deviation are lost.** This
@@ -3403,8 +3790,8 @@ could not resolve*, in a clearly-delimited block the user reviews.
 
 **Apply never changes the `## Plan` block** (ADR-0049 decision 7, ADR-0053,
 BB-1354). Only `/backbone-plan` writes it, through `PUT design-plan`, which
-writes the plan record. A value apply decided (a peer-resolved
-`fk_to_table`, a #556-inferred key, a resolved loader-metadata column) is
+writes the plan record. A value apply decided (a #556-inferred key, a
+resolved loader-metadata column) is
 reported in `## Apply-time findings` for the next `/backbone-plan` to
 decide; it is never written into `## Plan`, where it would mint a plan record for
 a value no plan check judged.
@@ -3415,11 +3802,10 @@ a value no plan check judged.
      executor wrote directly onto a ledger to cover an absent loader-default
      `ldts` / `etl_runid` (a designated real column, or a reason-stamped
      `current_timestamp`). **A finding for the next re-plan.**
-   - **FK resolution (5c).** Any FK whose `fk_to_table` the executor
-     resolved (a co-located-peer **prejoin** promoted from a silent
-     declaration, or an over-prejoin **corrected to `x` direct** because the
-     column value *is* the target BK per ADR-0008). **A finding for the
-     next re-plan.**
+   - **FK translation (5c).** Apply writes each FK's `fk_to_table` exactly
+     as the plan states it (BB-1435), so 5c has no FK delta to report. A
+     ledger whose `fk_to_table` differs from the plan's after 5c is a
+     translation defect: report it, never a value apply chose.
    - **Coverage gaps / judgment.** A prejoin that resolved
      `fk_to_column: null` (unresolved join); a `#556`-inferred BK left on a
      `uow` line; a bare `hub_<role>` in the build *alongside* the
@@ -3462,11 +3848,11 @@ a value no plan check judged.
    - For each item in `## Apply-time findings`, name the binding and the
      value apply resolved — e.g.
      `LND_WAREHOUSE.ORDER_LINE → metadata_overrides.ldts: LASTUPDATED`,
-     `ECOMMERCE.ORDER_LINE.ORDER_ID → fk_to_table: ORDER` — and point at
+     `ECOMMERCE.ORDER_LINE → business_keys: [LINE_ID]` — and point at
      `/backbone-plan`, which states it in the plan.
    The user MUST be able to see precisely what apply resolved, and that the
    plan itself is unchanged. If a deviation cannot be expressed in the plan
-   schema (e.g. pinning `x`-direct where a co-located peer exists), say so
+   schema, say so
    explicitly — it is a finding, not a silent omission.
 
 6. **Learn novel ledger shapes into the registry (`#653b`, detect + stage only).**

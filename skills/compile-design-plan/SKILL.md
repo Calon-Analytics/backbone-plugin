@@ -48,7 +48,7 @@ top, structured YAML beneath. Save it **only** with `PUT design-plan`
 step 7), never with a file write: a plan written past the store has no plan
 record and apply refuses it (`plan_written_by_plan_store`).
 
-## Plan format (v1.19)
+## Plan format (v1.22)
 
 ```yaml
 entities:
@@ -130,6 +130,9 @@ entities:
         tables: [ACCOUNT]                  # two sources key `party` — B19 asks about it
         bk: [REGION, ACCOUNT_CODE]         # v1.18 — a composite key: a LIST, in the
                                            # order its columns are hashed
+        completed_loads: none              # v1.21 — this loader schema has no load log
+                                           # (B23, BB-1498): the view reads every row
+        completed_loads_measured: "2026-11-24 as PLAN_ROLE: SHOW TABLES LIKE 'LOAD\\_LOG' IN SCHEMA WAREHOUSE_DB.WAREHOUSE_LND: 0 rows"
   - slug: customer
     core_ref: Party
     role: customer                   # role on Party — never hub_customer
@@ -274,15 +277,15 @@ Field semantics (per CONTEXT.md → "Source binding"):
     IS the role's business key; never give it `fk_to_table` (apply stops on a
     role prejoin, #1076).
   - `fk_to_table` — *optional* uppercase source table the FK joins to
-    (ADR-0008). Omit it for the common case: when the target has no
-    co-located same-schema table, leaving `fk_to_table` null makes the
-    column an **`x` direct key** (the default) — it hashes straight into
-    `hk_<target>_h` and loads `hub_<target>`. Supply `fk_to_table` only
-    when a co-located peer table genuinely holds the target BK and you
-    need a **prejoin** (the exception), and only when the target binds
-    multiple such tables and you must pin one. Never force a
-    `fk_to_table` value when the target has no co-located table.
-    Omit it in the common case **…unless the FK carries parent columns**:
+    (ADR-0008). **You choose, in the plan; apply infers nothing**
+    (ADR-0053, BB-1435). When the column's value IS the target's business
+    key, omit `fk_to_table`: the column is an **`x` direct key** (the
+    default) — it hashes straight into `hk_<target>_h` and loads
+    `hub_<target>`. When it is not (a surrogate id the target's BK has to be
+    fetched for), state `fk_to_table` **and** `fk_to_column` — a **prejoin**
+    (the exception). A co-located table bound to the target in the same
+    schema changes nothing: an omitted `fk_to_table` is always the `x`
+    direct key. Omit it in the common case **…unless the FK carries parent columns**:
     a `carry` needs `fk_to_table` stated on the same entry (#975 C1).
   - `carry` — **v1.11**, *optional* (#975, ADR-0031 Amendment 5). Parent
     columns this prejoin also fetches into the **line's own** satellite, so
@@ -640,6 +643,105 @@ Field semantics (per CONTEXT.md → "Source binding"):
   excluded, and comes back with it on a release. Exclusion is the only form: a
   plan never routes a column into a separate personal-data satellite. Authored
   by B22 (step 5.11).
+- `sources[].carry_from_root` — **v1.20.** Optional (BB-1462). A non-empty list
+  (at most 16) of UPPERCASE columns of the **root** table that a binding on a
+  loader child table carries. A loader lands a nested list as a child table
+  (`ROOT__CHILD`; a grandchild is `ROOT__CHILD__GRANDCHILD`) holding only the
+  element's own fields and its row ids, so a value that lives only on the parent
+  row (the parent's own business key, say) is not on the child. Each carried
+  column lands on the binding as **`ROOT_<COLUMN>`**, one fixed form, so it never
+  collides with a child column of the same name; name it that way everywhere else
+  on the binding, including as an `x` direct foreign key:
+
+  ```yaml
+  - name: ECOMMERCE
+    tables: [PRODUCT__COMPONENTS]       # the child table: element fields + row ids
+    carry_from_root: [SKU]              # the parent product's own SKU
+    foreign_keys:
+      - column: ROOT_SKU                # the carried column, by its landed name
+        target: product
+  ```
+
+  The landing view reads the child through the loader's root-row join (the one
+  the loader profile's `child_tables` declares, by row id), so the root needs no
+  business key and may repeat one (a snapshot); a grandchild carries from its
+  root here (to carry from its immediate parent, use `carry_from_parent`, v1.22,
+  below). A carry needs that join, so it also joins a
+  binding whose `metadata_overrides` gives it a load stamp of its own. Check each
+  carried column against the **root** table's scan columns; apply's gate refuses
+  one the root lacks (`carried_column_missing`), a carry on a root table or a
+  loader with no child tables (`carry_from_root_no_join`), a `ROOT_<COLUMN>` the
+  child already has (`carried_name_taken`), and a malformed list, a join column
+  or an open or flatten-fed binding (`carry_from_root_invalid`). Never carry a
+  loader row id or load id: the join already reads them.
+  Never carry a reserved SQL word (`ORDER`, `TABLE`, …): the view reads it
+  unquoted, so the gate refuses it (`carried_column_reserved`).
+- `sources[].carry_from_parent` — **v1.22.** Optional (BB-1536). A non-empty
+  list (at most 16) of UPPERCASE columns of the **immediate parent** table that a
+  binding on a loader **grandchild** (`ROOT__CHILD__GRANDCHILD`, or deeper)
+  carries. The parent is the **longest `__`-prefix of the bound table's name that
+  is a table in the source's scan** (`ROOT__CHILD` for `ROOT__CHILD__GRANDCHILD`
+  when the scan lists it), not simply the name less its last part: a loader may
+  name a list under an object with the object's key, so `ORDERS__SHIPPING__LINES`
+  can be a child of `ORDERS` with no `ORDERS__SHIPPING` table. Use it when the value lives on the parent row and not the
+  root: a bundle definition under a product variant, where the variant holds the
+  SKU and the product root does not. Each carried column lands on the binding as
+  **`PARENT_<COLUMN>`**, one fixed form that never equals a `ROOT_<COLUMN>` name
+  or a child column the scan lists; name it that way everywhere else on the
+  binding, including as an `x` direct foreign key:
+
+  ```yaml
+  - name: ECOMMERCE
+    tables: [PRODUCTS__VARIANTS__BUNDLE_DEFINITION]  # a grandchild
+    carry_from_parent: [SKU]            # the variant's SKU, on the parent row
+    foreign_keys:
+      - column: PARENT_SKU              # the carried column, by its landed name
+        target: product
+        role: bundle
+  ```
+
+  The landing view joins each row to its parent row **by loader row id** (the
+  loader profile's `child_tables.parent_key`, `_DLT_PARENT_ID` for `dlt`, to the
+  parent's own row id), so the parent needs no business key and may be a snapshot
+  that repeats one. The join never adds or drops a row: a parent row id that is
+  missing or seen twice gives the row a null carried value, which the foreign
+  key's not-ghost test then reports. A binding may declare both carries; each
+  is judged against its own table. On a **child** table (one `__`), the parent
+  row IS the root row, and so it is for a list under an object of the root
+  (the longest scanned prefix is the root): write `carry_from_root` there, never
+  `carry_from_parent` (the gate refuses it, `carry_from_parent_use_root`, so one
+  value never has two names). Check each carried column against the **parent** table's scan columns;
+  apply's gate refuses one the parent lacks (`parent_carried_column_missing`), a
+  missing join key (`parent_join_column_missing`), no parent row to carry from (a
+  root table, or a loader whose `child_tables` declares no `parent_key`:
+  `carry_from_parent_no_join`), a `PARENT_<COLUMN>` the child already has
+  (`carried_name_taken`), a reserved SQL word (`carried_column_reserved`), and a
+  malformed list, the parent's row id or an open or flatten-fed binding
+  (`carry_from_parent_invalid`). When no `__`-prefix of the bound table is in the
+  scan, the parent cannot be identified and is never guessed: the gate refuses it
+  (`parent_table_not_identified`); re-scan the source, or use `carry_from_root`
+  for a list under an object of the root.
+- `sources[].completed_loads` / `completed_loads_measured` — **v1.21.**
+  Optional, closed bindings only. A loader profile may declare a **load log**
+  (`completed_loads` in `loader_metadata.yaml`, naming the log's `load_table`), the
+  table in which the loader records a load as finished. A binding whose load stamp
+  reads the load id then reads only finished loads (BB-1498): its landing view and
+  its `vault.yml` source read that log in the binding's own schema. A schema the
+  loader did not write, or one another tool or a hand load wrote into, can lack
+  the log, and then the dbt run fails. `completed_loads: none` records that the
+  binding's schema has **no** load log: the view reads every row, including
+  unfinished loads, exactly as before BB-1498. `none` is the only value, matched
+  exactly. `completed_loads_measured` is **required** with it: the live check's
+  result, one line of at most 200 characters, and plan-only (apply never copies
+  it). Apply copies the key into the ledger as `metadata_overrides.completed_loads:
+  none`. The key is the plan's decision (ADR-0053 decision 1), measured live
+  (B23, step 5.12), never from the scan, which lists only the tables it suggested
+  an entity for. The plan-contract check refuses (blocking,
+  `completed_loads_value_invalid`) any other value, `none` without its evidence,
+  and evidence without `none`; reports `load_log_declared_absent` (advisory) on a
+  binding that declares it; and reports `load_log_not_scanned` (advisory) on a
+  filtered binding without it, naming this key as the remedy. On a binding whose
+  stamp reads no load id, or whose loader declares no log, it changes nothing.
 - `sources[].deletes` — **v1.17.** Optional. How a record **deleted at
   source** is detected for this binding (kanban #1202, authored by B21, step 5.10).
   The vault never deletes: a detected delete is a new row in the binding's own
@@ -845,8 +947,11 @@ Field semantics (per CONTEXT.md → "Source binding"):
     `{column, as?, transform?}`; `as` defaults to the lower-cased column name,
     `transform` is the ADR-0013 hard rule (raw SQL, landing tier).
   - `prejoin` — optional, always a LEFT JOIN, for a value the parent row lacks:
-    `{source, table, schema, on: {left, right}, carry[]}`. `on:` may be written
-    bare (it is read as the join key, not YAML 1.1's boolean).
+    `{source, table, schema, 'on': {left, right}, carry[]}`. **Always write the
+    key quoted, `'on':`** (BB-1436). YAML 1.1 reads a bare `on` as the boolean
+    true, and an apply that parses the plan sends it to the flatten PUT as the
+    key `"true"`; the backend repairs both spellings, but a quoted key needs no
+    repair in any parser.
   - `filter` — optional SQL over the flatten's **own aliases**, never raw columns.
   - `reconciled_by` — **plan-only**, optional: the use case of the consumption
     plan (`configs/consumption/<use_case>.md`) that reconciles against this
@@ -893,7 +998,7 @@ Field semantics (per CONTEXT.md → "Source binding"):
         source: ECOMMERCE
         table: ORDERS
         schema: ECOMMERCE_LND
-        on: {left: ORDER_ID, right: ID}
+        'on': {left: ORDER_ID, right: ID}
         carry:
           - {column: TEST, as: order_is_test}
       filter: NOT COALESCE(order_is_test, FALSE)
@@ -974,8 +1079,8 @@ data. These rules govern every step and dialogue behaviour below. Where an
 older passage says otherwise, this section wins.
 
 1. **Free read-only queries.** Every live check is a read-only
-   `snowflake_query` (`SELECT` / `WITH` only; the tool enforces a row cap and a
-   timeout). **On hosted:** `snowflake_query` is served too, with the same
+   `snowflake_query` (`SELECT`, `WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN` only;
+   the tool enforces a row cap and a timeout). **On hosted:** `snowflake_query` is served too, with the same
    guards, a 500-row ceiling and a 50-second timeout, and it runs as you; apply
    step 0's hosted SQL review to every statement. There is no narrow endpoint
    per check.
@@ -1049,6 +1154,22 @@ older passage says otherwise, this section wins.
     entry under the binding's `metadata:` (`amt`, `dt` or `none`). Only
     deviations are written. Never use the cached profile route for this, and
     never profile at apply.
+11. **The load log is checked live (BB-1498).** For each schema the plan binds
+    whose source's loader declares a load log (`completed_loads.load_table` in
+    the loader profile, from `backbone_get_loader_metadata`), run **one** query,
+    once per schema (B23, step 5.12):
+
+    ```sql
+    SHOW TABLES LIKE '<LOAD_TABLE_PATTERN>' IN SCHEMA <DATABASE>.<SCHEMA>
+    ```
+
+    (`<LOAD_TABLE_PATTERN>`: each `_` of the name written `\\_`.) No row ⇒ first
+    ask for SELECT on the load log for the role that plans and builds (`SHOW
+    TABLES` lists only what the role can see); only a schema with no log gets
+    `completed_loads: none` and `completed_loads_measured` (naming the role) on
+    every binding in that schema. Never infer it from the scan: the scan keeps
+    only tables it suggested an entity for, so a load log is absent from it
+    either way.
 
 ## Steps
 
@@ -1202,6 +1323,9 @@ Never assume the literal `tenant_settings`; ask the backend with
      `truncated: true`. A cut result is never complete: narrow the read where
      the step says how; otherwise say what was cut, and treat what is missing
      as unchecked, never as absent.
+     An entity a tenant context reports as shortened (under
+     `truncation.sections.entities`) has unknown detail, not none: never read
+     its missing satellites, foreign keys or references as absent (BB-1430).
    - *Refusals name a file.* A 422 `unrenderable_tenant_config` or
      `plan_unparseable` names a file and a field. Report both verbatim and
      STOP; never retry the same call unchanged.
@@ -2053,6 +2177,12 @@ Automate first, the operator confirms; nothing here is invented.
 For every closed binding, run **B22** and record the answer as
 `sources[].excluded_columns`. Most bindings exclude nothing and carry no key.
 
+### 5.12 Load-log check — a loader schema without its load log (BB-1498)
+
+For every schema the plan binds whose loader declares a load log, run **B23** once
+and record the answer on every binding in the schema as `sources[].completed_loads`
+and `sources[].completed_loads_measured`. Most schemas have their log and carry no key.
+
 ### 6. Bulk preview and confirmation
 
 **On hosted:** the preview also lists every SQL value of the draft, one row
@@ -2168,6 +2298,9 @@ summary of:
   returns `excluded_column_leaves_satellite` for one, quote its message verbatim:
   that satellite carries the column today, so its hashdiff changes and it needs a
   full refresh, which loses its history where the landing keeps only current rows.
+- count of bindings carrying `completed_loads: none` (BB-1498, v1.21), grouped by
+  schema, each with its `completed_loads_measured`, and the note: *"this schema has
+  no load log, so these landing views read every row, including unfinished loads"*.
 - count of prejoins and the `fk_to_column` each states (v1.18), and whether it
   came from the relationship scan or was measured and confirmed in this
   dialogue.
@@ -2570,9 +2703,9 @@ or a prejoin with no `fk_to_column`, is refused at apply
      unsure. One they reject is corrected in the plan before the save.
    - each `bk_order_written` entry whose order came from the mapping cache
      (`"from": "mapping_cache"`): it is the order the live keys were built in.
-     Its ledger still holds the other order, so apply refuses the binding
-     (`ledger_key_order_matches_plan`) until its ledger is deleted and re-applied,
-     which keeps the live hash keys.
+     Its ledger still holds the other order; apply's step 5c re-save puts the
+     key in the plan's order (BB-1465), which keeps the live hash keys, and
+     `ledger_key_order_matches_plan` refuses the binding only if it still differs.
    - the count of `metadata_written` entries per binding (BB-1419): they keep
      the built column names as they are; no confirmation is needed.
    - every `include_columns_written` entry (BB-1419): columns the vault holds
@@ -2588,9 +2721,9 @@ or a prejoin with no `fk_to_column`, is refused at apply
 
 ---
 
-## Dialogue behaviours (B1–B22)
+## Dialogue behaviours (B1–B23)
 
-Every parser run must handle all of B1–B22. Each behaviour names its
+Every parser run must handle all of B1–B23. Each behaviour names its
 originating card in its own heading.
 
 ### B1. Named-but-missing table — hard ambiguity, must ask
@@ -2950,13 +3083,13 @@ Parser:
   `snowflake_describe_table`). Missing → surface closest matches, never
   silently substitute.
 - Record under the binding as a `foreign_keys:` list of
-  `{column, target}`. Leave `fk_to_table` absent unless the target has a
-  co-located same-schema peer table holding its BK and you are pinning
-  that prejoin, **or unless the FK carries parent columns** (`carry:`,
-  v1.11 — a carry needs `fk_to_table` stated, #975 C1). Absent means the
-  `x` direct key — the default (ADR-0008; the executor resolves it at
-  apply step 5c). **A pinned prejoin states `fk_to_column` too (v1.18,
-  BB-1354):** the column of `fk_to_table` the surrogate joins to, taken from the
+  `{column, target}`. Leave `fk_to_table` absent when the column's value IS
+  the target's business key; state it when the column is a surrogate id
+  whose BK has to be fetched (a prejoin), **or when the FK carries parent
+  columns** (`carry:`, v1.11 — a carry needs `fk_to_table` stated, #975 C1).
+  Absent means the `x` direct key — the default (ADR-0008); apply copies
+  the plan's choice at step 5c and never resolves one (ADR-0053, BB-1435).
+  **A prejoin states `fk_to_column` too (v1.18, BB-1354):** the column of `fk_to_table` the surrogate joins to, taken from the
   relationship scan's edge or measured and confirmed ("Plan checks the warehouse
   itself", rule 6). Never leave it for apply to look up.
 - **Carry — CONFIRM, never infer (#975, ADR-0031 Amendment 5).** A
@@ -3009,6 +3142,44 @@ Parser:
     one side* (a source or extract change, so the join needs no transform)
     and then carry across it; until then the FK stays `x`-direct and the
     parent fact is out of reach at this grain.
+- **A `bk:` column is never also a `foreign_keys[].column` of the same
+  binding** (BB-1465, rule `bk_not_a_foreign_key`, blocking). A ledger
+  column has one kind (ADR-0008): apply writes an FK column as a
+  relationship key, so it would leave the hub key, and rows that differ only
+  on it would collapse onto one hub key. When a hub's key really includes a
+  column that also references another entity (an `ECOMMERCE` `ORDER_LINE` row
+  keyed on region, period and item code, whose item code is also the
+  `product`), keep the column in the key with a synthetic copy: add the B16
+  `transforms:` entry
+  `{as: ITEM_CODE_KEY, expr: "CAST(ITEM_CODE AS VARCHAR)", role: business_key}`,
+  live compile-tested like any derive, and name `ITEM_CODE_KEY` in `bk:` in the
+  position `ITEM_CODE` held, keeping the foreign key on `ITEM_CODE`. Pick a copy
+  name no scanned column of the table already uses (the gate's finding suggests
+  one: `_KEY`, else `_BK`, else `_KEY_2` …). Apply writes the derived copy into
+  the ledger's key in that position, so the hub hashes in the plan's order
+  (`ledger_key_order_matches_plan`):
+
+  ```yaml
+  bk: [REGION, PERIOD, ITEM_CODE_KEY]
+  foreign_keys:
+    - column: ITEM_CODE
+      target: product
+  transforms:
+    - as: ITEM_CODE_KEY
+      expr: "CAST(ITEM_CODE AS VARCHAR)"
+      role: business_key
+      reason: "ITEM_CODE is in the key and is also the product reference"
+      tested: "compile-ok <date> · <n> rows · sample <value>"
+  ```
+
+  If `ITEM_CODE` is not a reference to another entity, remove it from
+  `foreign_keys:` instead. Apply's gate refuses a plan that names one column
+  in both, before any write. On a tenant applied before, either remedy
+  changes the hub's key on the next apply (step 5c re-saves the ledger and
+  save-ledger compiles the key from the plan): once the build has run,
+  full-refresh the hub, its satellites, and the links and PITs built on it
+  (`dbt run --full-refresh --select` naming them), or the rows keyed the old
+  way stay beside the new. Say so when you write the change.
 - Never silently bind a line table under a referenced entity as a hub.
   If the user *does* want the line to also contribute attributes to a
   referenced entity, that is a separate explicit binding — confirm it,
@@ -3082,15 +3253,15 @@ pair; it is not specific to Party:
   declared `bk:`.
 - **For every *other* entity whose key sits in a column on the same row,
   declare a `foreign_keys:` entry** (`{column, target}`) on that single
-  binding. How the executor wires it (ADR-0008) follows automatically
-  from whether the target has a **co-located peer table in the same
-  schema**:
-  - **No co-located peer** → **x-direct key**: the column value *is* the
-    target's BK, so the same write **loads the target's hub** from this
-    table *and* **builds the link** between the bound entity and the
-    target — all from one row. Leave `fk_to_table` absent.
-  - **A co-located peer table holds the target BK** → **prejoin**: set
-    `fk_to_table` to that table; the executor joins to fetch the BK.
+  binding. How it is wired (ADR-0008) is your choice in the plan, from
+  what the column holds (apply copies it and infers nothing; ADR-0053):
+  - **The column value *is* the target's BK** → **x-direct key**: the same
+    write **loads the target's hub** from this table *and* **builds the
+    link** between the bound entity and the target — all from one row.
+    Leave `fk_to_table` absent.
+  - **The column is a surrogate id** whose BK another table holds →
+    **prejoin**: state `fk_to_table` (that table) and `fk_to_column` (the
+    column of it the id joins to); the build joins to fetch the BK.
 - **Remove the table from every other entity's `sources[]`.** Those
   entities keep their own separate-table sources, which integrate with
   the FK-loaded rows on the shared key.
@@ -3098,8 +3269,8 @@ pair; it is not specific to Party:
 For example, a `CONTACT` table whose row carries both an organisation
 (→ `party`, keyed by org name) and a person's email (→ `contact`, a
 *role on Party* keyed by email) binds to `party` and declares
-`foreign_keys: [{column: EMAIL, target: contact}]`; with no co-located
-peer, the x-direct FK loads the role-qualified hub `hub_party_contact`
+`foreign_keys: [{column: EMAIL, target: contact}]`; the email IS the
+contact's BK, so the x-direct FK loads the role-qualified hub `hub_party_contact`
 (the hub the `contact` role's own bindings load) and builds the link from
 the binding's own hub to it (`link_party_party_contact` — owner `party`,
 role-qualified hub `party_contact`; #1076). A role target names the
@@ -3179,9 +3350,7 @@ from the BK requirement only when it carries `foreign_keys:` (uow line).
 the time apply runs, the declared BK is threaded straight into the
 `assign` call (apply step 4a). B12 is the single **plan-time**
 enforcement point. The deterministic backstop downstream is the
-build-start gate `check_missing_bks`
-(`app/services/entity_view_service.py` → `routers/build.py`
-`_validate_missing_bks`), which raises HTTP 422 `missing_primary_keys`
+build-start gate `check_missing_bks`, which raises HTTP 422 `missing_primary_keys`
 when a hub-forming source reaches build with no BK (uow lines exempted
 per #578). Note what that gate does **not** catch: it guards BK
 **presence**, not **correctness**. A surrogate `ID` or a parent FK
@@ -3292,10 +3461,9 @@ The procedure:
     **forward-looking entity** (`sources: []`, `status:
     forward-looking`). Zero-source is the fallback, never a refusal.
   - Add a `foreign_keys:` entry (v1.2, #577) on **each** referencing
-    binding: `{column, target}`. Leave `fk_to_table` absent; the executor
-    resolves it per ADR-0008 (apply step 5c) — null for the `x` direct
-    key when the target has no co-located same-schema peer table, which
-    is the default and always the forward-looking case. Either way the FK
+    binding: `{column, target}`. Leave `fk_to_table` absent: the `x`
+    direct key (ADR-0008), the default and always the forward-looking case
+    (apply copies it at step 5c and never resolves a prejoin; ADR-0053). The FK
     materialises the target's hub hashkey inside the link (CONTEXT.md
     FK-referenced note).
   - For a forward-looking target, write an explicit note in the plan
@@ -3328,9 +3496,20 @@ at plan time.
 **On hosted:** the source's `loader` comes from `backbone_list_sources` and the
 loader block from `backbone_get_loader_metadata(tenant_id)` (each registered
 schema's loader profile, resolved for its source), never from a file. The
-population check is `backbone_get_metadata_population(tenant_id)`; a
-`truncated: true` there means some bindings were not scanned, so treat them as
-unchecked, never as clean.
+step 4.7 population check is the rule-3 `snowflake_query` aggregate below
+(`COUNT(*)`, `COUNT_IF((<expr>) IS NULL)` on the planned table), on hosted and
+local alike: at plan time the bindings have no ledgers yet.
+`backbone_get_metadata_population(tenant_id)` is only for a check over **applied**
+ledgers (after apply, or a re-plan of an applied tenant), where its `scanned`
+equals the bindings walked. In that use, a `truncated: true` means some bindings
+were not scanned, so treat them as unchecked, never as clean. A hosted estate
+keeps no profile cache, so there the tool reads the warehouse live (BB-1477: one
+`COUNT(*)` / `COUNT_IF(<col> IS NULL)` aggregate per binding) and says
+`evidence: live_read`, with the local severities: `blocking` with shape `all_null`
+is a column NULL in every row; `empty_table` is a table with no rows, never a
+finding about the binding. A `live_read_failed` finding (counted in
+`live_read_failed`) means that binding was not checked: check it with
+`snowflake_query` before treating it as clean.
 
 Powers the **step 4.7 stage**. The loader profile
 (`loader_metadata.yaml`) declares `ldts` / `etl_runid` once per
@@ -3416,6 +3595,63 @@ The contract:
   **no block**.
   A table that is not in the scan is not bound (B13), so there is always a
   column list to validate against.
+- **A carried root column is checked on the root (BB-1462).** Each
+  `carry_from_root` column is validated against the root table's scan columns,
+  like the root-row join's own columns below; it lands on the child as
+  `ROOT_<COLUMN>`, which the child's scan never lists.
+- **A carried parent column is checked on the parent (BB-1536).** Each
+  `carry_from_parent` column is validated against the **immediate parent**
+  table's scan columns (the longest `__`-prefix of the bound table that the
+  scan lists), never the root's; it lands on the child as `PARENT_<COLUMN>`, which the child's scan
+  never lists. On a child table (one `__`) use `carry_from_root` instead.
+- **A loader child table reads its root row (BB-1396).** When the loader
+  profile declares `child_tables` (the `dlt` profile does) and the bound table
+  is named `ROOT__CHILD`, its `root_columns` (`_DLT_LOAD_ID` for `dlt`) are
+  validated against the **root** table (`ROOT`, the name up to the first `__`),
+  not the child, which never lands them: the landing view joins each child row
+  to its root row on the declared keys. Present on the root ⇒ clean default ⇒
+  **no block**. Do not author a per-binding `metadata_overrides` to work round
+  the child's missing load id; the join is declared once, on the profile. A
+  name that does not say where the root's name ends (`___`, a part that starts
+  or ends with `_`) cannot be joined and is a gap: say so and leave it out, or
+  give it its own reason-stamped load stamp. Check population live on the root.
+  A loader may write the root-row id only under some roots: a child under a
+  snapshot root holds only its parent-row id (the profile's `parent_key`). Such a
+  child still reads its root row (BB-1552): the landing view walks up the parent
+  chain, each row joined to its parent row by row id, up to the root. The chain is
+  the scan's (the longest scanned `__`-prefix at each step, so a list under an
+  object of the root steps straight to the root), so check that every table of it
+  is in the scan with its row id and, below the root, its parent-row id; apply's
+  gate refuses a chain the scan cannot show (`root_walk_*`), and never guesses a
+  step. A step passes over an unscanned prefix only on positive fold evidence: the
+  table the step lands on must list a column starting with the folded fragment (the
+  prefix's part after that table's name) plus `__`, as a loader lands an object's
+  fields on the row that owns it. So `PRODUCTS__META__TAGS` steps over
+  `PRODUCTS__META` only if `PRODUCTS` lists a `META__*` column. A middle table left
+  out of the scan for any other reason (an excluded table, a per-request exclusion,
+  a timed-out scan) has no such column and is refused with
+  `root_walk_table_not_scanned` naming it, never stepped over. An object with no
+  field of its own has no evidence column either, so a list under it is refused too
+  (fail closed).
+- **A load stamp read from the loader's load log (BB-889).** When the loader
+  profile declares `completed_loads` (the `dlt` profile does), a binding may take
+  its load time from the log instead of the profile's stand-in: `ldts` (and
+  optionally `etl_runid`) is then the qualified name `<LOAD_TABLE>.<COLUMN>`,
+  whole (for `dlt`, `_DLT_LOADS.INSERTED_AT`: when the load finished), written
+  under `metadata_overrides` with its `ldts_override_reason`. Nothing else may be
+  qualified: no other table, no function around it, never `smdt`. It is a
+  per-binding plan choice, never a default; propose it only when the brief or the
+  operator asks for the finish time. Validate the column against the **log's**
+  scan columns, not the bound table's, and only when the log is in the scan of
+  the binding's schema; a log that is not scanned leaves the binding on its
+  scalar `ldts`, so do not write the reference. Check population live over the
+  table joined to its finished loads: `COUNT(*)`,
+  `COUNT_IF(l.<COLUMN> IS NULL)` from `<table> t LEFT JOIN (SELECT <load_key>,
+  MIN(<COLUMN>) AS <COLUMN> FROM <LOAD_TABLE> WHERE <status_column> =
+  <completed_status> GROUP BY <load_key> HAVING COUNT(*) = 1) l ON
+  t.<row_key> = l.<load_key>`. Rows with no finished load are left out of the
+  vault by the landing view and reported by its warn test, so they are a
+  readiness note, never NULL-stamped.
 - **Present is not populated (#772).** A column that exists and is NULL in
   every row passes the presence test above and still breaks the build — worse
   than absence, because it builds green once and fails forever after. Check the
@@ -4536,6 +4772,60 @@ declaration's `carry:` instead).
         tables: [SUPPORT_TICKET]
         bk: TICKET_ID
         excluded_columns: [MESSAGE_BODY, REQUESTER_EMAIL]
+```
+
+### B23. Load-log check — a loader schema without its load log (BB-1498)
+
+**When:** step 5.12, once per schema the plan binds (closed bindings, not
+flatten-fed) whose source's loader declares `completed_loads` in its profile
+(`backbone_get_loader_metadata`). A loader that declares none is skipped.
+
+1. **Measure it live, once per schema.** First note the role the query runs as
+   (`SELECT CURRENT_ROLE()`, in the same session). Then run the read-only query,
+   with the log's name from the profile's `completed_loads.load_table` and the
+   source's database and schema:
+
+   ```sql
+   SHOW TABLES LIKE '<LOAD_TABLE_PATTERN>' IN SCHEMA <DATABASE>.<SCHEMA>
+   ```
+
+   `<LOAD_TABLE_PATTERN>` is `<LOAD_TABLE>` with each `_` written `\\_`, because
+   `_` in `LIKE` matches any one character (a load table `LOAD_LOG` is written
+   `'LOAD\\_LOG'`). `LIKE` is case-insensitive, so still read the returned `name`
+   and keep only an exact, case-insensitive match. A schema the warehouse cannot
+   list is the "all or nothing" rule (4): stop. `SHOW TABLES` lists only the
+   tables the role can see, so 0 rows means "absent **or not granted** to this
+   role".
+2. **The log is there ⇒ nothing to write.** The bindings read only finished loads.
+3. **0 rows ⇒ first ask whether the role is granted the log.** Tell the
+   operator: *"Role `<ROLE>` sees no `<LOAD_TABLE>` in `<SCHEMA>`. If the schema
+   has it, grant SELECT on the load log to the role that plans and builds, and
+   re-plan; the landing views then read only finished loads."* Only when the
+   operator confirms the schema has no load log (it was not loaded by the
+   loader, or the log was dropped), **write the key on every binding in that
+   schema**, never on only some of them: `completed_loads: none`, and its
+   evidence `completed_loads_measured`, as `completed_loads_measured: "<date> as <ROLE>: SHOW TABLES LIKE
+   '<LOAD_TABLE_PATTERN>' IN SCHEMA <DATABASE>.<SCHEMA>: 0 rows"`, the evidence
+   ADR-0049 asks for, naming the role that measured it. Tell the operator: *"Its
+   landing views will read every row, including unfinished loads."* If the
+   loader should have written the log, the remedy is at ingestion; the key comes
+   off when a re-plan finds the log.
+4. **From this check, never from the scan.** The source scan lists only tables it
+   suggested an entity for, so a load log is never in it, whether or not the schema
+   has one.
+   Never infer the key from a table's columns either: a hand-copied table can
+   carry the loader's load-id column without its log.
+5. **A binding with its own load stamp** (`metadata_overrides` whose `ldts` and
+   `etl_runid` read no load id) is not filtered; the key changes nothing on it.
+   Write it anyway when the schema lacks the log, so every binding in the
+   schema says the same.
+
+```yaml
+      - name: GENERIC
+        tables: [ORDER_EXPORT]
+        bk: ORDER_REF
+        completed_loads: none
+        completed_loads_measured: "2026-11-24 as PLAN_ROLE: SHOW TABLES LIKE 'LOAD\\_LOG' IN SCHEMA GENERIC_DB.GENERIC_LND: 0 rows"
 ```
 
 ### Scan classification cross-check — declared binding vs scan domain (#568)

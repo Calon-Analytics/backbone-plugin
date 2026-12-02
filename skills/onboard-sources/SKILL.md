@@ -335,11 +335,12 @@ Calon"*.
    ```
 
    - `backbone` is the Backbone command line the operator installed for signing in
-     (`uv tool install <CLI source>`, README step 2). `<CLI source>` comes from Calon's
-     instructions, and nothing in Backbone supplies it. If you don't have it, ask the
-     operator; if they don't either, say to ask Calon. Never guess one. It is a
-     checkout's `backbone-cli` folder, or a git URL of the form
-     `git+https://<host>/<repo>.git@<ref>#subdirectory=backbone-cli`.
+     (README step 2). If `backbone --help` does not answer, give the operator the
+     install command, the same in zsh and PowerShell, and never another source:
+
+     ```
+     uv tool install "git+https://github.com/Calon-Analytics/backbone-plugin#subdirectory=backbone-cli"
+     ```
    - `<account>` is the Snowflake account as `<org>-<account>`, or
      `<account>.<region>.<cloud>`; a `.snowflakecomputing.com` ending is accepted.
    - `<path to key file>` stays a path: never open it.

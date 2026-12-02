@@ -258,6 +258,14 @@ This publishes ONLY the semantic-layer model(s): `dbt seed` is skipped and
 The working→runtime sync still carries #649c's generated model. Report a dbt-level
 `success:false` as a FAIL (do not retry).
 
+**Retired relations (BB-1471).** The scoped run carries the same `on-run-end` step as
+`/backbone-run`: after a green scoped run in DEV it drops the relations a consumption plan
+retired (`configs/consumption/retired_relations.yaml`, `dev: pending`), so a retired
+`sem_` view goes before step 5 recomposes the MCP server without its tool. List them in
+this skill's DEV confirmation as `/backbone-run` does, and report each `BACKBONE_RETIRED`
+line the run log carries. Dropping a view drops its grants with it. PROD is never dropped
+here: it gets an admin-run `prod/changes/NNN_<date>_retired_relations.sql`.
+
 **On hosted:** the publish is a run request. Call
 `backbone_run_dbt(tenant_id=<tid>, select="tag:semantic_view")` with no
 `repository_id` and no `environment`. Print the `run_request_id`, `wait` and

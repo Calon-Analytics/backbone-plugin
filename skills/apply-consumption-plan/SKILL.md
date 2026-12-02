@@ -227,6 +227,9 @@ Never assume the literal `tenant_settings`; ask the backend with
      `truncated: true`. A cut result is never complete: narrow the read where
      the step says how; otherwise say what was cut, and treat what is missing
      as unchecked, never as absent.
+     An entity a tenant context reports as shortened (under
+     `truncation.sections.entities`) has unknown detail, not none: never read
+     its missing satellites, foreign keys or references as absent (BB-1430).
    - *Refusals name a file.* A 422 `unrenderable_tenant_config` or
      `plan_unparseable` names a file and a field. Report both verbatim and
      STOP; never retry the same call unchanged.
@@ -429,13 +432,54 @@ code guarded it at write time. Rules (pure module
   `uses` or `forward_read` is refused. `of: ldts` takes only `MIN` or `MAX` and never
   `category: date`. A grain that rolls up may not be `versioned_by`, and an
   instance listing several sources may not include one that rolls up. A
-  roll-up's `grain_source` is refused (kanban #1174, ADR-0031 Amendment 27
-  decision 3): *"a roll-up reads its own store's rows — aggregating across
-  sources is where double counting lives; remove grain_source"*. A
+  roll-up's `grain_source` (BB-1557) is a source name, never blank or padded,
+  and is refused beside `via_reference`: *"grain_source reads another
+  source's rows, which needs a hub key both sources hash alike; a line
+  reference's key is a line key — remove grain_source, or roll up via_parent /
+  via_relationship"*. A
   `formula:` whose `reads` lists a roll-up (G10 accepts roll-up and forward-read
   names beside attached tables) may reference a rolled-up slug only if a listed roll-up
-  produces it, may not read another formula attribute, and may not read a
-  slug named like a SQL keyword. Each message names its fix.
+  produces it, may read another formula attribute only when it lists it in
+  `uses:` (BB-1486; never its own), and may not read a slug named like a SQL
+  keyword. Each message names its fix.
+  **A parent-shared roll-up (BB-1480, ADR-0031 Amendment 29, DRAFT)** declares
+  `via_parent: <entity>` as its one edge (never this grain's own entity). Its
+  `where` may hold `{column, operator, this}` (`=`, `<`, `<=`, `>`, `>=`, no
+  `value`) and `{column, within_days: N, this}` (a whole number of days from 1,
+  no operator; either side, compared as timestamps). G12 refuses, naming the
+  roll-up: a `this:` or `within_days` on a roll-up that is not `via_parent`; a
+  `this:` that is not a defined attribute of this grain on this source; a
+  `this:` attribute this grain's own row does not hold (a roll-up, forward read,
+  `attached`, `reads`, `uses`, lookup, reference, sequence or label); any other
+  operator; a `value` beside `this:`; `within_days` without `this:`, with an
+  operator, or not a whole number; a `via_parent` that is not a lower snake case
+  entity slug once stripped. Each echoed plan value is clipped to 80 characters.
+  **Its one-hop form (BB-1490)** `via_parent: {entity, through}` takes exactly
+  those two keys, each an exact lower snake case slug (matched on the raw value,
+  at most 63 characters); G12 refuses any other key, a non-string value,
+  `through` equal to `entity`, and either key naming this grain's own entity.
+  C12 refuses a path whose edges the frozen contract does not list as role-less
+  foreign keys (this grain → `through`, `through` → `entity`, the from_grain →
+  `entity`, the last two on one key), naming each missing edge as
+  `<from> → <to>`.
+  **Its role form (BB-1557)** `via_parent: {entity, role}` takes exactly those
+  two keys (G12 refuses `role` beside `through`). C12 needs this grain's
+  role-less foreign key to `entity` and the from_grain's foreign key to it
+  listed **role-qualified** in the frozen contract (`hk_<entity>_<role>_h`),
+  and refuses otherwise, naming `<from> → <entity> as role <role>` and the
+  missing key. The join is on the role key's column.
+  **An arg aggregate (BB-1485, ADR-0031 Amendment 33, DRAFT)**: `aggregate` may
+  also be `MIN_BY` or `MAX_BY` (matched exactly), which needs `of` and `by`,
+  each a lower snake case SQL identifier, and takes an optional `tie_by`: a
+  non-empty list of at most 5 distinct identifiers, none of them `by`. G12
+  refuses `by` or `tie_by` beside any other aggregate or on an expression
+  with no `rollup:`, and `of: ldts` under either. At the plan read C12
+  refuses an `of`, `by` or `tie_by` that is not a defined attribute of the
+  from_grain (blocking). It renders as `MIN_BY(f.<of>, f.<by>)`, or, with a
+  tie list, over the key `IFF(f.<by> IS NULL, NULL, ARRAY_CONSTRUCT(f.<by>,
+  IFF(f.<tie> IS NULL, 1, 0), f.<tie>, …))` (`0, 1` for `MAX_BY`), so a
+  NULL `by` is never chosen and a NULL tie value loses the tie. No
+  conservation test is generated for it.
   Also **G20** (kanban #1174, ADR-0031 Amendment 27): a forward read's
   shape, `forward_reads: [{name, grain, grain_source?, via_reference |
   via_relationship, orphans, warn_empty_when_nonzero?}]` on a grain source
@@ -450,8 +494,14 @@ code guarded it at write time. Rules (pure module
     attached table of that source (`reads:` lists all three by name, so
     give each its own name); `grain` is not this grain (a forward read reads
     another grain);
-  - *G20.3* — exactly one of `via_reference: <a Loop-1 line reference>` and
-    `via_relationship: <the entity this grain's foreign key names>`;
+  - *G20.3* — exactly one of `via_reference: <a Loop-1 line reference>`,
+    `via_relationship: <the entity this grain's foreign key names>`,
+    `via_match: <the target's business-key parts>` (BB-1466) and
+    `via_key: self` (BB-1483: another grain on this grain's entity, read by
+    this grain's own key; `self` is its only value, spelt exactly). C12 then
+    refuses a same-key target on another entity or key type, naming both
+    grains, and a cross-source same-key read on a link key or across two
+    collision codes;
   - *G20.4* — `via_relationship` is not this grain's own entity: name the
     entity the foreign key crosses to;
   - *G20.5* — `orphans` is required and only `flag` is accepted.
@@ -470,17 +520,77 @@ code guarded it at write time. Rules (pure module
     read row's `ldts` already joins this row's known-at); `forward_read` is
     not combined with `column`, `formula`, `attached`, `reads`,
     `via_reference`, `time_zone`, `uses`, `rollup`, `aggregate`, `lookup`,
-    `reference`, `sequence` or `label` (remove them; G7: exactly one of
+    `reference`, `sequence`, `label` or `running_count` (remove them; G7: exactly one of
     `column`, `formula`, `rollup`, `lookup`, `reference` or `forward_read`);
   - *G20.9* — `<name>_reached`, the read's reached flag, is not also a
     defined attribute of the grain: rename the forward read or the attribute;
-  - *G20.10* — a `formula:` whose `reads` lists a forward read reads no
-    formula attribute of this grain (itself included);
+  - *G20.10* — a `formula:` whose `reads` lists a forward read reads a
+    formula attribute of this grain only when it lists it in `uses:`, and
+    never itself (BB-1486);
   - *G20.11* — an instance that holds a reading source lists exactly one
     source: give the reading grain one instance per source;
   - *G20.12* — `warn_empty_when_nonzero` names a defined measure of this
     grain with an expression on this source (the measure the empty-read
     test compares with the read): name such a measure, or remove the key.
+
+  Also **G21** (BB-1466, ADR-0031 Amendment 27 addendum 2026-11-23): a
+  match read's `via_match` shape. Blocking at the ledger write and read and
+  at the plan read as `P4/G21`; the fix is in the plan (`/backbone-plan`):
+  `via_match` is a non-empty mapping of at most eight parts, each named by a
+  SQL identifier; each part has exactly one of `attribute:` (a defined
+  attribute of this grain whose expression on this source is a `column:` or
+  a same-source roll-up; a formula, a seed lookup, a reference, another
+  read, an attached sibling, a sequence and a label are refused) and
+  `value:` (a short literal of letters, digits and `_.:/ -`; a per-source
+  constant, such as a store's territory, is a value); `bucket: month`,
+  `format:` (a declared TO_CHAR month pattern: `YYYY`/`YY` once, `MM` once,
+  `DD` at most once, `- / . _` or space, double-quoted letters or digits of
+  1-8, at most 32 characters, e.g. `YYYY-MM` or `'YYYY-"P"MM'`) and
+  `through:` are read only on an
+  attribute part; `time_zone` is refused (a match never re-zones a date);
+  at most one part takes `through: {grain, from, to, entity, role?,
+  weight?, grain_source?, split_by?}`, each an identifier (`grain_source` a
+  source name, unpadded; BB-1557). A part may instead take `reference:
+  {entity, business_key, role?}` (BB-1522), each an identifier, and then no
+  `bucket`, `format` or `through`. **Z11**: `bucket` reads a `category: date`
+  attribute.
+  **C17** (plan read): the target is a **hub** grain; the parts name every
+  business-key part of the target's frozen contract except its collision
+  code (named from the target binding's BKCC header), and nothing else; a
+  one-part match is refused unless the contract shows the key has one part;
+  a grain that already holds a contract foreign key to the target's entity
+  is refused (read it with `via_relationship`); a `through` grain is a link
+  grain with an instance whose sources are exactly this source (or, BB-1557,
+  its `grain_source`, which C12.F6 then judges on `entity`), defining
+  `from`, `to` and (a measure) `weight`, whose contract foreign key to
+  `entity` (under `role`) exists, and the reading grain holds its own
+  contract foreign key to `entity`, because the bundle end is joined on
+  those two hub keys (a line without that foreign key is refused); a
+  `reference:` part needs the reading grain's own contract foreign key to
+  `entity` (under `role`), and `business_key` must be a part of that hub's
+  contract business key (BB-1522; apply refuses the same, naming C17); a
+  `split_by` (BB-1557) is a defined **dimension** of exactly one of the
+  through grain and the target grain (an unknown slug, a measure, or a slug
+  on both is refused), and the build writes `<integration_id>__split_<read>`
+  beside the BV model. A fact or product may bind that split id as its grain
+  (P2 / P6 accept it; D2 reads the line's grain ledger; P2 refuses a grain
+  instance of the same name as a split id, either way round), also from
+  another plan once the declaring plan is applied (BB-1578). Before that,
+  P2 / P6 refuse it and say to apply the declaring plan first: apply it,
+  then this one. **C18** (plan read,
+  blocking): a fact over a split grain that maps a line measure is refused,
+  naming the split values to read instead; the split carries only the line's
+  dimension and date attributes and each line formula that is the split
+  value times factors constant per line (Amendment 38 decision 5: the value
+  once, multiplied, never in a divisor, a function or under a top-level `+` /
+  `-`; the other factors may be owner columns, literals, `LEAST` / `COALESCE`
+  / `IFF`, or a roll-up's or another exposed read's value).
+  A product's re-grain (or a union member's) over a split grain is judged
+  against those columns too: a re-grain column that is a line measure is
+  **C18** (`P6/C18`). No frozen contract: the key check is an advisory. The build re-checks the
+  parts against the target's hash inputs and refuses a mismatch, naming
+  C17, and refuses a target whose collision code is not stamped; it hashes
+  with the code of the target instance it meets.
 
   G10 accepts a forward-read name in a formula's `reads` beside attached
   tables and roll-ups (*"… nor its rollups or forward reads"*). A `uses`
@@ -592,6 +702,20 @@ code guarded it at write time. Rules (pure module
   - *sequence* — a sequence that groups or orders by a label is refused: the
     label is computed after the sequence numbers.
 
+  Also **G22** (BB-1481): a defined attribute that is a running count within
+  a group, `running_count: {group_by, order_by, count_when, frame}` (compile
+  step 4.3.7 item 18; CONFIG_FORMATS *Running Count Within a Group*). Every
+  half is **blocking**, at the ledger write and read and at the plan read as
+  `P4/G22`: the shape (the four keys, `frame` `preceding` or
+  `through_current`, `count_when` a non-empty list of #908 conditions with no
+  brace in a value); every `group_by`, `order_by` and `count_when` name a
+  defined attribute of the grain on the count's own source, never the count
+  itself, another running count, a sequence or a label (the finding names
+  it); no raw hash-key group part; no versioned grain; one running count per
+  attribute. A sequence may group by a running count. A `uses` formula (G19)
+  and a chained lookup key (G13) never name one: it is counted after the
+  source's own row. The fix is always in the plan.
+
   G13 also refuses a seed lookup keyed on a label. A NULL input reads NULL
   even with `else`; without `else` the build writes the warn test
   `label_unmatched_<instance>_<attribute>` (see *A label's warn test*
@@ -607,20 +731,46 @@ code guarded it at write time. Rules (pure module
   write and read and at the plan read as `P4/G19`:
   - *shape* — `uses` is a non-empty list of names, none listed twice; valid
     only with a formula (*"uses is valid only with a formula: expression"*);
-    never beside `reads`, `attached`, `via_reference`, `lookup`, `rollup`,
-    `sequence`, `label` or `forward_read`; and each listed name is one the formula reads as a
-    bare name (*"the formula never reads it"*);
+    never beside `attached`, `via_reference`, `lookup`, `rollup`, `sequence`,
+    `label` or `forward_read` (BB-1486: a `reads` formula may list `uses`); and
+    each listed name is one the formula reads as a bare name (*"the formula
+    never reads it"*);
   - *names* — each names a defined attribute of the same grain (an unknown
     slug is refused, listing the grain's attributes), never the attribute
     itself, with an expression for the formula's own source (*"which has no
     expression for source …"*);
   - *row stage* — that expression is in the source's own row: never a
-    roll-up, a forward read, an `attached` sibling, a `reads` formula, a
-    sequence or a label, and never a hub grain's business key (valued from
-    the hub);
-  - *cycle* — `uses` may not loop back, named once per source: *"source
-    'ecommerce': uses form a cycle cost_a -> cost_b -> cost_a — a formula
-    cannot read a value that reads it back; break the cycle"*.
+    roll-up, a forward read, an `attached` sibling, a sequence or a label,
+    and never a hub grain's business key (valued from the hub). A `reads`
+    formula is named only by a formula that lists `reads:` itself (BB-1486:
+    *"list reads: on this formula as well"*); the build writes it out in
+    full, parenthesised, in dependency order, after the joins;
+  - *cycle* — `uses` may not loop back, named once per source with every
+    attribute on it: *"source 'ecommerce': uses form a cycle cost_a ->
+    cost_b -> cost_a — a formula cannot read a value that reads it back;
+    break the cycle"*. When the loop has a chord the path does not pass, the
+    finding adds *"(every attribute on the cycle: […])"*. Each list names
+    up to 20 attributes and 240 characters, and counts the rest as
+    *"(+N more)"*.
+
+  Also **G23** (BB-1486), blocking at the same three sites (`P4/G23`): a
+  formula another formula names through `uses`, and a formula the build
+  writes another formula's text into, may not hold a backslash, a `$$`
+  string or a comment opener (`--`, `//`, `/*`). Snowflake lexes them
+  differently from the build. A formula whose `uses` names only columns,
+  lookups or renames is not judged, so its `'http://…'` literals and
+  `'\\d'` regexes stay. A chain of more than 16 formulas naming formulas,
+  and a formula longer than 20,000 characters written out, are refused.
+  The zone check (Z5) judges a date formula with every named formula
+  written out. When that text cannot be made, Z5 refuses the date.
+
+  Also **G24** (BB-1495), blocking at the same three sites (`P4/G24`): a
+  formula that names a same-grain roll-up or seed-lookup attribute bare,
+  without listing it, would render as a satellite column no satellite holds
+  (*"… the formula names 'units_fulfilled', the attribute roll-up
+  'all_fulfilment' produces on this source, without listing it … add
+  'all_fulfilment' to reads"*; a lookup's fix is *"add '<slug>' to uses"*).
+  Stop and send the plan back to /backbone-plan; never add the entry here.
 
   - *text return* (kanban #1165, plan read only) — a `uses` name that is an
     operand of `+ - * / %` and names a seed lookup whose `return` column
@@ -994,6 +1144,22 @@ code guarded it at write time. Rules (pure module
 - **A-B1** (advisory, plan read only, `P6/A-B1`) a product declares
   `borrowed_dimensions` but lists no fact, so the borrowed columns reach only
   the union. Report it; it does not stop the apply.
+- **D25** an event log's `sequence:` / `state:` (BB-1482, ADR-0031
+  Amendment 32 (DRAFT, 2026-11-24)). Checked at the plan read (`P6/D25`), the ledger write (422) and the ledger
+  read (bare `D25`); the union build re-checks it against the generated integrations
+  and renders nothing on a refusal. Blocking. It refuses `sequence` or `state` on a
+  product without `members:` and `parents:` or beside `allocations:`; `state` without
+  `sequence`; an unknown key (named); a `parent` that is not declared, or none on a log
+  with several; an `order_by` that is empty, longer than 8 or repeats a name; more than
+  8 conditions; a name that is not a lowercase identifier; an operator off the filter's
+  list; a quote-wrapped value, a brace, a non-finite number or an integer wider than 63
+  bits; **an `order_by` or condition column one member's grain does not define** (the
+  finding names the member and the column); and a derived column (`event_sequence`,
+  `<name>`, `<name>_before`, `<name>_set_transition`, `<name>_clear_transition`) that
+  is already a column of the log, or is reserved (`event_sequence` as a state name,
+  `ldts`, `ledts`, `record_source`, or a name starting `hk_` or `bk__`); the build
+  checks the derived columns again against every column the union emits. Redirect to
+  `/backbone-plan`.
 - **A1–A10** a product's `allocations:` (kanban #1052, #1072 and #1083, ADR-0031
   Amendments 15, 18 and 21). Checked at the plan read (`P6/A1` … `P6/A10`), the
   ledger write and the ledger read (bare `A1` … `A10`). Blocking. (The plan-level
@@ -1148,7 +1314,8 @@ code guarded it at write time. Rules (pure module
   date. This skill never writes, proposes or asks for a zone. Every message
   names the source, the attribute and the column — **report each verbatim**:
   - **Z1** a plan expression declares `time_zone` — the zone is derived, never
-    declared.
+    declared — or (BB-1484) the plan's top-level `reporting_time_zone` is not an
+    IANA zone spelled exactly as the zone database spells it.
   - **Z2** a zoned source's date column carries no offset (`TIMESTAMP_NTZ`, a
     text or number type) or a type the frozen contract does not record. **On
     an unknown type the frozen contract predates the build's catalog**:
@@ -1161,7 +1328,14 @@ code guarded it at write time. Rules (pure module
     source's timestamp for the same attribute.
   - **Z5** a `formula:` date on a zoned source is never converted —
     **advisory**, and **blocking** when the formula's own `CONVERT_TIMEZONE`
-    names a zone other than the registration's.
+    names a zone other than the registration's. On a source registered in
+    `UTC` (BB-1484), a conversion into the plan's declared `reporting_time_zone`
+    is accepted with no finding, and a formula date that converts to no zone is
+    reported as info (non-blocking): a plain UTC day. BB-1494: a formula date
+    that uses `TO_TIMESTAMP_LTZ`, `TO_TIMESTAMP_TZ` (or a `TRY_` or
+    `_FROM_PARTS` form) or a cast to `TIMESTAMP_LTZ` / `TIMESTAMP_TZ` is a Z5
+    **advisory** naming the construct, in place of that info; a blocking Z5
+    beside it still blocks. A UDF or view that converts inside is not seen.
   - **Z6** (advisory) the ledger on disk stamps a zone the registration no
     longer gives; this apply re-stamps it.
   - **Z7** a zoned source binds a date column but no frozen vault contract
@@ -1274,8 +1448,12 @@ code guarded it at write time. Rules (pure module
   from_grain's source does not list it under `traversals:` (the message
   spells out the entry to add). For `via_relationship`: the from_grain is
   keyed on this grain's own key; or the frozen contract has no
-  relationship on the from_grain's link carrying this grain's key (compared
-  on hash keys). With no frozen contract that last check is skipped and C12
+  relationship on the from_grain's link carrying this grain's key, and the
+  from entity's contract foreign keys list no `uow_fk` on that link with
+  that key (compared on hash keys). A uow link with a single foreign key
+  makes no pairwise relationship, so its foreign key is what C12 reads: an
+  event entity with one foreign key rolls up onto its parent (BB-1487).
+  With no frozen contract that last check is skipped and C12
   says so as an **advisory**: surface it and continue, then freeze the
   contract and re-read. **A hub from_grain (kanban #1174, ADR-0031 Amendment
   27 decision 4)** is allowed: the edge is the link the from entity's own
@@ -1288,14 +1466,38 @@ code guarded it at write time. Rules (pure module
   contract foreign key that carries another key (re-apply the vault so the
   contract lists the role-less key), and with no frozen contract it is an
   **advisory** (the render resolves the edge from the contract and refuses
-  without one). A link-keyed from_grain is judged exactly as before. With a contract, a slug that a `reads:` formula takes
+  without one). A link-keyed from_grain is judged exactly as before. **For
+  `via_parent` (BB-1480):** the from_grain is keyed on this grain's own key, or
+  is on the parent entity itself; or the frozen contract does not list a
+  role-less foreign key to the parent on **both** grains' entities (the message
+  names each grain that lacks it), or lists them on two different keys; or, on the
+  contract's column types, a `within_days` side is not a timestamp (a DATE is refused,
+  not cast) or a `this:` comparison's two sides are of different kinds (a side with no
+  contract type is not judged; a zoned against an unzoned timestamp is an **advisory**).
+  With
+  no frozen contract it is an **advisory** (the render resolves both foreign
+  keys from the contract and refuses without one). No conservation test is
+  generated for a `via_parent` roll-up: a from row counts once for each row that
+  shares its parent. With a contract, a slug that a `reads:` formula takes
   from a roll-up and that the owner or a listed sibling also holds as a
   column is refused as an ambiguous route. A grain ledger on disk that does
   not load is also a C12, because the render could not resolve roll-ups
   against it. Every refusal the renderer could raise is a C12 or G12 here
-  first, so a plan that passes its read never refuses at render. Redirect to
-  `/backbone-plan`, or for a missing reference or relationship to the design
-  plan and a vault re-apply.
+  first, so a plan that passes its read never refuses at render. **A
+  cross-source roll-up (BB-1557)** — `grain_source` naming another source —
+  is judged on that source: the from_grain's instance and source over it,
+  and C12.F6, the forward read's collision-code check, on the shared entity
+  (the parent of a `via_parent`, else this grain's entity). Two different
+  codes are blocking: *"their keys never meet … declare the same collision
+  code for <entity> on both sources (/backbone-plan), or read a same-source
+  grain"*; a code that cannot be read is an advisory. A same-source role
+  edge (`via_parent: {entity, role}`, or a `through:` with `role`) gets the
+  same check within its one source, comparing the code it declares for
+  `entity` with the one for the role keyspace `<entity>_<role>`: two
+  different codes are blocking (*"… declare the same collision code for
+  <entity> and <entity>_<role> …"*); a code undeclared or unreadable on
+  either side is an advisory. Role-less same-source roll-ups read nothing. Redirect to `/backbone-plan`, or for a missing reference or
+  relationship to the design plan and a vault re-apply.
 - **C12 — a forward read resolves against the other grains (kanban #1174,
   ADR-0031 Amendment 27).** Blocking, at this read site over the same merged
   grains (loaded once; a ledger on disk that does not load is named once);
@@ -1373,7 +1575,8 @@ code guarded it at write time. Rules (pure module
 - **Z9 — a date roll-up is a `MIN` or `MAX` of a date (kanban #1034).**
   Blocking. A roll-up is never zone-stamped: it emits the kind of its `of`
   attribute on the from_grain (resolved hop by hop), and Z4 judges it by that
-  kind. A `category: date` roll-up whose aggregate is not `MIN`/`MAX`, or
+  kind. A `category: date` roll-up whose aggregate is not `MIN`/`MAX` (or,
+  BB-1485, `MIN_BY`/`MAX_BY`, which keep their `of`'s kind), or
   whose `of` resolves to a timestamp or another non-date kind, is refused,
   naming the grain, the source, the attribute and the roll-up. The fix is to
   declare a timestamp as `category: dimension`, register the from_grain
@@ -1605,8 +1808,10 @@ code guarded it at write time. Rules (pure module
     opening the previous closing, the first opening the declared one, no
     skipped period, each side's total equal to its flows read from the facts,
     each period's flows equal to that period's row, each partition's last period
-    the current one (or the last a flow falls in), and — for a seed opening — a partition the seed does not open (it opened at
-    0). That last one is a declaration gap: add the seed row, re-run.
+    the current one (or the last a flow falls in), and — for a seed opening — a partition with a set key value the seed does
+    not open (it opened at 0). That last one is a declaration gap: add the seed row, re-run. A
+    blank key value (rows whose parent is absent) is the warning
+    `balance_blank_group_<product>` instead: it opens at 0 and its figures are listed per month.
   - `/backbone-publish` publishes `sem_balance_<product>` and grants it and
     `balance_<product>`. `total_inflow` / `total_outflow` are SUM metrics;
     **`total_opening` and `total_closing` are withheld by name** (a closing
@@ -1703,6 +1908,21 @@ code guarded it at write time. Rules (pure module
     notification configuration is read or needed; notifying an owner (#1178)
     is a separate layer over these views.
 
+- **RT1** (advisory, BB-1471) — what this apply would **remove**: the
+  `grain__` / `fact__` / `metric__` / `product__` / `report_layout__` ledgers
+  this plan wrote before and no longer declares. The response's
+  `retirement_preview` carries the same decision as data: `removed` (the
+  ledgers apply will delete), `kept_still_read` (ledgers it no longer declares
+  that stay because a surviving ledger or another stored plan still names them,
+  each with its `read_by`), `without_plan` (ledgers whose meta names no plan:
+  reported, never deleted), `refused` (ledgers that name this plan but fail a
+  check, for example not written by apply or meta naming another file: never
+  deleted) and `halted` (why nothing at all would be removed: a symbolic link,
+  an unreadable file). Show the RT1 message and the `removed` list to the
+  operator before step 3, so a retirement is never a surprise. A retirement is
+  the plan's decision: the remedy for an unwanted removal is to declare the
+  entry again in the plan, never to restore a file by hand.
+
 `blocking > 0` → hard error. Advisories are shown and do not stop.
 
 **Report every advisory to the operator, by rule id and message.** An advisory
@@ -1715,7 +1935,9 @@ the warn-don't-block rules above are safe to have.
 `backbone_apply_consumption_plan(tenant_id, use_case)`. Before the call, list
 the plan's formulas, derived expressions and filters under step 0's SQL text
 rule. Report what it returns as step 3 does, naming each condition in
-`conditions_removed`. A 422 `unrenderable_tenant_config` names a file and a
+`conditions_removed`, and each ledger in `grains_removed`, `facts_removed`,
+`metrics_removed`, `products_removed` and `report_layouts_removed` (step 4d).
+A 422 `unrenderable_tenant_config` names a file and a
 field: report it and stop. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 ```
@@ -1775,10 +1997,31 @@ The backend, in order:
    Nothing renders from it here: the next build's `bv_conditions` phase
    generates `exc_<name>` and its two tests. A plan with no `conditions`
    writes none (and deletes any this plan wrote before);
+4d. **removes the ledgers this plan no longer declares** (BB-1471), after
+   every write above and inside the same restore block, so a later refusal
+   puts each removed file back byte for byte. A ledger goes only when its file
+   is `{kind}__{name}.yaml` directly in the consumption-ledger directory (no
+   symbolic link), its meta names exactly this plan, this tenant and its own
+   file, `authored_by` is `apply-consumption-plan`, the compiled plan no longer
+   produces that name, and no surviving ledger and no other stored plan names
+   it (a grain another plan's fact reads, a fact another plan's metric reads,
+   a grain another plan declares). Step 5 then drops each removed fact's
+   `fact_measures` entry, each removed metric's mart entry and each removed
+   grain's integrations, so the next build stops generating their `m_`,
+   `sem_` and `bv_sat_` models and the runtime sync drops the files. **No DDL
+   runs here:** apply records each retired model the last DEV run built in
+   `configs/consumption/retired_relations.yaml` (`retirement.relations_recorded`).
+   The next green DEV `/backbone-run` drops them (an `on-run-end` step, DEV
+   only); PROD gets an admin-run `prod/changes/NNN_<date>_retired_relations.sql`
+   when the production runner files are next written
+   (`docs/adr/DRAFT-retired-consumption-relations.md`). Report
+   `retired_models`, `retired_integrations`, `relations_recorded` and any
+   `relations_warnings` (models not recorded, and why) to the operator. The next `/backbone-publish` recomposes the connector without
+   the retired views;
 5. renders `business_rules_config.fact_measures` and
    `metrics_mart_config.metrics` — unmarked entries untouched.
 
-The response lists what was written (`report_layouts_written` and `conditions_written` among it), the conditions it deleted (`conditions_removed` — report each by name), what was skipped as unchanged, what was
+The response lists what was written (`report_layouts_written` and `conditions_written` among it), the conditions it deleted (`conditions_removed` — report each by name), the ledgers it retired (`grains_removed`, `facts_removed`, `metrics_removed`, `products_removed`, `report_layouts_removed`, and the full `retirement` report: `removed`, `kept_still_read`, `without_plan`, `refused`, `retired_models`, `relations_recorded`, `halted` — report each by name), what was skipped as unchanged, what was
 preserved, which metrics' `definition_version` moved, whether each
 generated file changed, and `advisories` (the read site's non-blocking
 findings, e.g. A3, Z5, Z6, Z8). Report every advisory to the operator,
@@ -1787,7 +2030,7 @@ nothing after that point was written; report it and stop.
 
 ### 3b. Build the consumption models — hosted only
 
-**On hosted:** the consumption models exist only once a build generates them, so this skill ends with one build after the last plan this run applies. Before the first plan's step 3, call `backbone_repo_status(tenant_id)` and note its `local_sha`. After the last plan, the run changed something when any apply's receipt `commit_sha` differs from that `local_sha`, or any apply returned `bv_integration_config_changed` or `consumption_configs_changed` true, a `definition_versions_bumped` entry or a `conditions_removed` entry. Then call `backbone_start_build(tenant_id)` once and poll `backbone_get_build_status(tenant_id)` every 15 seconds for up to 60 minutes, as apply-design-plan step 8 does: the build is terminal when `is_building` is false and `last_build_id` equals your `build_id`. Report the `build_id`, `last_build_status`, its `repo_sync`, and the seal: the `build_seal` evidence `backbone_get_lifecycle_position(tenant_id)` returns. End the stage with its receipt (step 0): print `commit_sha` and `push`.
+**On hosted:** the consumption models exist only once a build generates them, so this skill ends with one build after the last plan this run applies. Before the first plan's step 3, call `backbone_repo_status(tenant_id)` and note its `local_sha`. After the last plan, the run changed something when any apply's receipt `commit_sha` differs from that `local_sha`, or any apply returned `bv_integration_config_changed` or `consumption_configs_changed` true, a `definition_versions_bumped` entry, a `conditions_removed` entry or any `*_removed` entry (BB-1471). Then call `backbone_start_build(tenant_id)` once and poll `backbone_get_build_status(tenant_id)` every 15 seconds for up to 60 minutes, as apply-design-plan step 8 does: the build is terminal when `is_building` is false and `last_build_id` equals your `build_id`. Report the `build_id`, `last_build_status`, its `repo_sync`, and the seal: the `build_seal` evidence `backbone_get_lifecycle_position(tenant_id)` returns. End the stage with its receipt (step 0): print `commit_sha` and `push`.
 
 - **When `/backbone-apply` dispatched this skill, skip this step.** The
   dispatcher builds once after its last consumption plan (its step 2b), so a
@@ -1810,7 +2053,8 @@ changes: step 4 names the build, as before.
 **On hosted:** report step 3b's build (`build_id`, status, `repo_sync`, seal), or that none was needed, then hand off to `/backbone-run <tid>`, which runs that build (vault and consumption models) as a run request on the hosted Backbone; `/backbone-test <tid>` and `/backbone-publish <tid>` follow it. Do not start the run.
 
 > Applied `{use_case}` for `{tid}`: `{n}` grain(s) (`{k}` unchanged),
-> `{f}` fact(s), `{m}` metric(s). Generated: `bv_integration_config.yaml`
+> `{f}` fact(s), `{m}` metric(s); retired `{r}` ledger(s) the plan no longer
+> declares (`{names}`; relations recorded to drop on the next green DEV run: `{relations_recorded}`). Generated: `bv_integration_config.yaml`
 > (`changed: …`), `business_rules_config.yaml` (`…`), `metrics_mart_config.yaml`
 > (`…`). Next: `/backbone-apply {tid}` (vault) has already run — regenerate
 > the consumption models with a build, then `/backbone-run {tid}` to
@@ -1821,9 +2065,29 @@ Do **not** run dbt. Do **not** chain into publish.
 
 ### 5. Feed apply-time facts back (on success only)
 
-**On hosted:** skipped: the counterpart total is a warehouse read, and no
-warehouse query tool is served on hosted. Say so in the report; the plan is
-unchanged.
+**On hosted:** read the counterpart total through `snowflake_query`, the same
+read-only query below (one aggregate row: the total and `COUNT(*)`), and it
+runs as you. `snowflake_query` is read-only (`SELECT`, `WITH`, `SHOW`,
+`DESCRIBE` or `EXPLAIN` only; the backend refuses anything else), returns at
+most 500 rows (a larger `max_rows` is held to 500, and the default asks for
+more, so pass `max_rows` of 500 or less) and stops a statement after at most
+50 seconds (the default is 30; pass `timeout_seconds: 50` for a slow read). A
+wide result can return fewer than 500 rows: the hosted size bound keeps 1,000
+items (rows and their values) and 10,000 characters per string, and
+`truncated: true` is what reveals that cut. `truncated` covers both the row
+ceiling and the size bound (BB-1448): `truncated: false` means the list is
+complete, and when the size bound returns fewer rows than `max_rows`, then
+`truncated` is `true`. The rows of a cut result are a lower bound, never the
+count. So total and count in SQL, never by adding up returned rows. A `FETCH`,
+`TOP` or bracketed statement is capped, but its order is not guaranteed, so
+write `ORDER BY … LIMIT n` when the order matters (BB-1439). Report the
+measured figure in the apply report as this step's line, *"`{fact}`
+counterpart measured `{value}` / `{rows}` on `{date}`."* A hosted apply writes
+no plan: the plan is unchanged and hosted keeps no `## Apply-time findings`
+line. For a vault counterpart whose `expected_value` is null, `/backbone-plan`
+records the figure if the operator wants it kept; for a `kind: model` or
+`kind: seed` counterpart the figure is report-only and never goes into the
+counterpart block (F10).
 
 When the vault is materialised and a fact's `reconciliation.counterpart.
 expected_value` is `null`, read the counterpart total (read-only, the same
