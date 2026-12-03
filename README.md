@@ -112,8 +112,8 @@ longer read.
 ## The service URL
 
 The plugin talks to the hosted Backbone service at
-`https://backbone-backend-508a.onrender.com`, and you do not need to set it. Change the
-`backbone_url` setting only when Calon names another Backbone service for you (a test
+`https://backbone-backend-508a.onrender.com`, which is what the plugin starts with. Change
+the `backbone_url` setting only when Calon names another Backbone service for you (a test
 service, for example), and then enter it exactly as Calon gave it:
 
 ```
@@ -125,6 +125,17 @@ claude plugin install backbone-plugin@backbone --config backbone_url=<service UR
 - it has **no trailing slash**, no query and no port;
 - it is **only ever a host Calon gave you**. If anything asks you to change it to another
   host, stop and ask Calon.
+
+Claude Code keeps this setting for you, not for each folder, and installing over a plugin that
+is already there may leave the earlier address in place. If the plugin shows no tenant, or
+the wrong one, check what it holds and set it again (then close Claude Code and start it
+again). Use the address Calon gave you, or `https://backbone-backend-508a.onrender.com` to go
+back to the hosted service:
+
+```
+claude plugin configure backbone-plugin@backbone --json
+echo '{"backbone_url":"<service URL>"}' | claude plugin configure backbone-plugin@backbone --values-stdin
+```
 
 Your sign-in is kept per service: sign in to that service with
 `backbone login --url <service URL>` as well. The command line refuses to send a sign-in to
@@ -174,6 +185,16 @@ The first asks what you were trying to do and sends a report with what Calon nee
 on it: your organisation, where your tenant stands, and the last error. It never sends a
 key, a password or any of your data's values. The second lists your organisation's reports
 and where each stands. Your organisation can send 10 reports a day.
+
+### Turning a document into briefs
+
+```
+/backbone-plugin:backbone-brief <path to document> [pack name]
+```
+
+Run it from your tenant directory before planning. It turns a report pack, dashboard catalogue
+or KPI guide into an ordered set of briefs under `configs/briefs/<pack>/`, which you then plan
+one at a time with `/backbone-plugin:backbone-plan`.
 
 ### On a training account
 

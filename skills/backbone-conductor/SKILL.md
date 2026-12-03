@@ -29,6 +29,9 @@ one (see *Outside the tracer*).
 - It **never skips a stage** and never reorders them. The order is strict:
   `apply → run → test → publish`. It only ever proposes the stage the position
   tool names.
+- It **never says onboarding is done** unless the position tool says so: a tenant
+  reads past onboarding only when the tool's stage is `plan` or later. A connection,
+  a provisioned tenant or a tenant folder is not onboarding.
 - It **never guesses.** A position it does not recognise stops the run, with
   the reason and the evidence.
 - It **never crosses a stage boundary without the operator's go.**
@@ -65,6 +68,10 @@ the conductor always has a tid). Follow it as written, including:
 - the tool being missing → STOP and ask for a full relaunch of Claude Code;
 - **`agree: false` → STOP. Nothing has been read or written.** Print the
   blocking findings and the `.mcp.json` fix exactly as that block says;
+- on a hosted estate, a `tenant_list_failed` finding is **not** answered with the
+  apply block's "try again; tell Calon": it gets the unreadable-tenant answer in
+  *The first answer on a hosted estate* below, whose one next step is the report
+  command;
 - `default_tenant_differs` → a one-line note, then continue;
 - `agree: true` → the one-line *"Estate agreed …"* statement.
 
@@ -109,18 +116,47 @@ payload that has one is a failure, and the conductor STOPS:
 
 | `error` | Tell the operator |
 |---|---|
-| `tenant_not_in_estate` | The backend's estate has no tenant `<tid>`. Show the `detail` verbatim (it names the estate). Check the tenant id, or point the MCP server at the estate that holds it. |
+| `tenant_not_in_estate` | On a hosted estate: the first-answer text below, for a tenant not onboarded yet. Otherwise (local or stdio estate): the backend's estate has no tenant `<tid>`; show the `detail` verbatim (it names the estate), and say to check the tenant id or point the MCP server at the estate that holds it. |
 | `lifecycle_endpoint_not_found` | The backend predates #1043 and has no lifecycle-position route. Restart the backend on the current code, then re-run `/backbone <tid>`. |
 | `backend_not_configured` | Environment problem: the MCP server has no `BACKBONE_API_URL`. Show the `detail`. |
 | `backend_unreachable` | Environment problem: the backend did not answer at the `endpoint` shown. Start it (or fix the origin), then re-run. |
 | `invalid_response` | Environment problem: something answered at the `endpoint` that is not a Backbone backend position map. Show `status` and `detail`. |
-| `lifecycle_position_http_error` | The backend answered with an error. Show the `status` and the `detail` verbatim. |
+| `lifecycle_position_http_error` | On a hosted estate: the plain unreadable-tenant answer below. Otherwise the backend answered with an error: show the `status` and the `detail` verbatim. |
 | `tenant_access_denied` | Say in plain words: *"Your Backbone account has no access to tenant `<tid>`. Ask Calon to add you to its organisation."* Never show the payload or a stack trace. |
 | `token_rejected` | Say the backend's message from `detail` in plain words (for example *"token revoked or expired; run backbone login to sign in again"*) and stop. Never show the payload or a stack trace. |
 | `tenant_id_required` | Print the Step 0 usage line. |
 | anything else (e.g. `internal_error`) | Show the whole payload; do not interpret it. |
 
 Never treat an error payload as an empty map, and never continue past one.
+
+### The first answer on a hosted estate (BB-1670)
+
+A person asking *"Where does `<tid>` stand in Backbone, and what should I do
+first?"* for a tenant they were given on the landing page is usually at the very
+start: nothing is onboarded. That is the expected first state, not an error and
+not a wrong tenant id. On a hosted estate, answer in a few plain lines, whichever
+of `tenant_in_estate` false (Step 1) or `tenant_not_in_estate` (here) told you:
+
+> *If `<tid>` is the tenant on your Backbone start page, it has not been onboarded
+> yet. Run `/backbone-plugin:backbone-onboard <tid>`.*
+
+Lead with that one instruction, then, as the only fallback, `/backbone-plugin:backbone-report <tid>`.
+Then stop. Never say "check the id" or "point the MCP server at another backend";
+add no list of causes, no estate or URL, no count of tenants and **never another
+tenant's id**. The estate finding's own text (`hosted_not_onboarded_text` in
+`mcp_server/tools/first_answer.py`) already says this: show it, not a rewording.
+
+When the tenant cannot be read at all on a hosted estate (`tenant_list_failed`,
+`lifecycle_position_http_error`, `invalid_response`, `backend_unreachable`,
+`internal_error`), answer in a few plain lines with one next step and no list of
+possible causes:
+
+> *I could not read `<tid>` just now. Next step: run
+> `/backbone-plugin:backbone-report <tid>` and Calon will look into it.*
+
+(Hosted answers never use the `Show the detail verbatim` rows above for these codes.)
+
+`tenant_access_denied` and `token_rejected` keep their own plain answers above.
 
 ## Step 3 — print the position map
 
@@ -166,6 +202,7 @@ Read the single thread's `condition` and `next_command`:
 |---|---|
 | `green` | Report done: *"Tenant `<tid>` is green: the vault is built, run, tested, frozen and published for the current build. Nothing to do."* Stop. |
 | `missing`, and `next_command` is one of the four tracer stages below | Propose that stage (Step 5). |
+| `missing`, stage `onboard` (`next_command` `/backbone-onboard`) | STOP. Onboarding is not done: say the reason the tool gave (e.g. no sources registered, no source scan yet), then the first-answer sentence above: *"If `<tid>` is the tenant on your Backbone start page, it has not been onboarded yet. Run `/backbone-plugin:backbone-onboard <tid>`."* |
 | `missing`, any other `next_command` (e.g. `/backbone-plan`) or none | STOP (*Outside the tracer*). For `/backbone-plan`, say the plan is a dialogue the operator runs themselves: *"Run `/backbone-plan <tid>`, then `/backbone <tid>` again."* |
 | `unknown` | STOP. Show the reason and the evidence, and say the evidence does not fit a known position, so the conductor will not guess. |
 | `stale`, `blocked`, `deferred`, `waiting`, or any other value | STOP (*Outside the tracer*). |

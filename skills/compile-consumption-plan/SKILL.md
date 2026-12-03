@@ -2501,8 +2501,10 @@ else in the block changes:
   by the backend's `GET /api/config/tenants`:
   - `true` → say *"Hosted estate agreed — tenant `<tid>` is served by the
     hosted Backbone."* and continue. Print no root.
-  - `false` → STOP: *"Tenant `<tid>` is not on the hosted Backbone. Check the
-    tenant id, or ask Calon to add it."*
+  - `false` → STOP: *"If `<tid>` is the tenant on your Backbone start page, it has not been
+    onboarded yet. Run `/backbone-plugin:backbone-onboard <tid>`."* Then, as the only fallback,
+    `/backbone-plugin:backbone-report <tid>`. Never say "check the id", never point
+    at another backend, and name no other tenant or tenant count.
   - `null` (the list could not be read) → not the same as "not listed". STOP
     and report the finding below.
 - **Hosted refusals** are told in plain words, never as a stack trace or a raw

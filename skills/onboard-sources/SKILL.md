@@ -29,6 +29,11 @@ guarded loader writer (#729). It **never**:
 - invents an `ldts` / loader block — on a local estate an unknown loader is a
   **pause-and-loop** for the human to author the block, and on a hosted one it
   is "ask Calon", never a guessed value;
+- says onboarding is done, or that "the source connection and scan are in place",
+  unless the tenant's lifecycle position says so (`backbone_get_lifecycle_position`
+  returns stage `plan` or later) and the sources and scan checks below are met. A
+  provisioned tenant with a stored connection is connected, not onboarded
+  (BB-1675). Never say onboarding is done from the connection alone;
 - does any entity / ontology / binding / body / build work — that is
   `/backbone-plan` onward. Onboard stops **exactly at state 1**.
 
@@ -276,7 +281,10 @@ Calon"*.
 
 ### Step 2. Connect hand-off — never the key (ADR-0025 §2/§3)
 
-**Hosted.** `backbone_connection_status`; if connected, go to Step 3. Otherwise:
+**Hosted.** `backbone_connection_status`; if connected, go to Step 3. A training
+tenant's connection is stored by the provisioning job (BB-1365), so it reads
+connected from the start: count the connection as done, do not ask for `backbone connect`,
+and go straight to registering sources (Step 3 onward). Otherwise:
 
 1. Say what the key pair is: Snowflake identifies Backbone's service user by a key
    pair. The private key stays on this machine until the operator's own command sends
@@ -578,6 +586,10 @@ gate `/backbone-plan` enforces — its `compile-design-plan` skill **refuses**
 until `scan_results.json` is present and non-empty (compile-design-plan.md step
 2, ~line 295). Onboard stops precisely where plan begins accepting; **zero
 overlap** — no entity / ontology / binding / body / build work here.
+
+Before you hand over, call `backbone_get_lifecycle_position` for `<tid>`. Say
+onboarding is done and hand to `/backbone-plan` only when its stage is `plan` or
+later. If it still says `onboard`, report its reason as the gap and do not hand over.
 
 On a repository-backed tenant, call `backbone_repo_status` and report the `dev` head
 SHA, so the operator can find the commit in their own repository.
