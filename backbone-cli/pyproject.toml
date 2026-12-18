@@ -1,23 +1,30 @@
 [build-system]
-requires = ["hatchling"]
+# Pinned here: constraints.txt does not reach what builds the package at install time.
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "backbone"
-version = "0.1.0"
+version = "0.2.0"
 description = "Backbone command line: connect a Snowflake service user without the key leaving your machine's terminal."
 readme = "README.md"
-requires-python = ">=3.10"
-dependencies = ["keyring==25.7.0"]
+requires-python = ">=3.11"
+dependencies = [
+    "keyring==25.7.0",
+    "truststore==0.10.4",
+    "snowflake-connector-python==4.8.1",
+    "cryptography==50.0.2",
+    "mcp==1.30.0",
+]
 
 [dependency-groups]
-dev = ["pytest==9.0.3", "cryptography==50.0.2"]
+dev = ["pytest==9.0.3"]
 
 [project.scripts]
 backbone = "backbone_cli.main:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/backbone_cli"]
+packages = ["src/backbone_cli", "src/backbone_runner"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

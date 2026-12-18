@@ -92,6 +92,57 @@ def delete_token(api_origin: str) -> bool:
     return True
 
 
+# --- other entries: the local Snowflake login (BB-1804) ---------------------------------
+
+LOCAL_NO_STORE = ("No secure credential store is available on this computer, so a Snowflake "
+                  "login cannot be kept here")
+LOCAL_STORE_FAILED = "The credential store refused the request; nothing was changed"
+
+
+def _local_backend():
+    """The same secure-backend check as the sign-in's, with a message that fits."""
+    try:
+        return _backend()
+    except CredentialStoreUnavailable:
+        raise CredentialStoreUnavailable(LOCAL_NO_STORE) from None
+
+
+def ensure_local_available() -> None:
+    _local_backend()
+
+
+def _local_failure(action: str, exc: Exception) -> CredentialStoreUnavailable:
+    logger.debug("credential store %s failed: %s", action, type(exc).__name__)
+    return CredentialStoreUnavailable(LOCAL_STORE_FAILED)
+
+
+def read_entry(service: str, name: str) -> Optional[str]:
+    backend = _local_backend()
+    try:
+        return backend.get_password(service, name) or None
+    except Exception as exc:  # a locked or denied store; never echo its message
+        raise _local_failure("read", exc) from None
+
+
+def write_entry(service: str, name: str, value: str) -> None:
+    backend = _local_backend()
+    try:
+        backend.set_password(service, name, value)
+    except Exception as exc:
+        raise _local_failure("write", exc) from None
+
+
+def delete_entry(service: str, name: str) -> bool:
+    """Remove the entry. True if one was removed, False if there was none."""
+    if read_entry(service, name) is None:
+        return False
+    try:
+        _local_backend().delete_password(service, name)
+    except Exception as exc:
+        raise _local_failure("delete", exc) from None
+    return True
+
+
 def env_token() -> Optional[str]:
     return os.environ.get(TOKEN_ENV) or None
 

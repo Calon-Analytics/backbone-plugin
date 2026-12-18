@@ -1,20 +1,54 @@
 # backbone
 
-Standalone command line for Backbone. Its one dependency is `keyring`, which keeps your
-sign-in in your computer's own credential store.
+Standalone command line for Backbone. It needs Python 3.11 or later, which `uv` fetches for
+you if you have none. Its dependencies are:
+
+- `keyring`, which keeps your sign-in in your computer's own credential store;
+- `truststore`, which checks Backbone's HTTPS certificate against your computer's own trust
+  store (the macOS Keychain, the Windows certificate store, or the system certificates on
+  Linux), so it needs no certificate setup;
+- `snowflake-connector-python`, `cryptography` and `mcp`, which the local warehouse server
+  uses to read your Snowflake from your own computer.
 
 ## Install
 
-It lives in the `backbone-cli` folder of the Backbone plugin repository. Install it with
-[uv](https://docs.astral.sh/uv/), the same in zsh and PowerShell (keep the quotes):
+It lives in the `backbone-cli` folder of the Backbone plugin repository. Copy the repository,
+then install from the copy with [uv](https://docs.astral.sh/uv/), the same in zsh and
+PowerShell (keep the quotes):
 
 ```
-uv tool install "git+https://github.com/Calon-Analytics/backbone-plugin#subdirectory=backbone-cli"
+git clone https://github.com/Calon-Analytics/backbone-plugin "$HOME/backbone-plugin"
+uv tool install --python 3.11 "$HOME/backbone-plugin/backbone-cli" -c "$HOME/backbone-plugin/backbone-cli/constraints.txt"
 backbone --help
 ```
 
+If the `backbone-plugin` folder is already there, do not clone again: follow the update steps
+below.
+
+`constraints.txt` fixes the version of every package the command line installs, so you get the
+versions Backbone was tested with. Keep the `backbone-plugin` folder: it is what the command
+line is installed and updated from. It holds no secrets.
+
 If `uv` says its tool folder is not on your PATH, run `uv tool update-shell` and reopen the
-terminal. `uv tool upgrade backbone` updates it.
+terminal.
+
+To update it:
+
+```
+git -C "$HOME/backbone-plugin" pull --ff-only
+uv tool install --python 3.11 "$HOME/backbone-plugin/backbone-cli" -c "$HOME/backbone-plugin/backbone-cli/constraints.txt" --reinstall
+```
+
+Do not use `uv tool upgrade`: it takes no constraints file. If you installed an older version
+straight from the git address, run the `git clone` line once, then the second line above.
+
+To check that this computer reaches Backbone over verified HTTPS (no sign-in needed):
+
+```
+backbone check
+```
+
+It prints `Reached https://… over verified HTTPS (HTTP 200).`, or the reason it could not.
 
 ## Sign in
 
@@ -41,6 +75,35 @@ token and when it expires (90 days).
 - On a computer with no credential store (a headless Linux server, for example) the
   command refuses. Set `BACKBONE_TOKEN` there instead; the token is never written to a
   file.
+- If it fails, the message says which step failed: `the browser sign-in` (you did not
+  finish in the browser within five minutes) or `the code exchange` (the command could not
+  swap the browser's one-time code for your token). See Troubleshooting below.
+
+## Troubleshooting
+
+**`certificate verification failed`.** Your computer's trust store did not accept
+Backbone's HTTPS certificate, and nothing was sent. The command checks certificates
+against your operating system's own trust store, so this is not a Python setup problem.
+Check that the computer's date and time are right. Otherwise something on your network
+(a company proxy or security software) is usually replacing the certificate: ask your IT
+team to install its root certificate in the system trust store, then try again. Never
+turn certificate checks off.
+
+- **macOS, a version installed before December 2026.** Older versions used Python's own
+  certificate list, and the Python that uv installs on a Mac can have none, so sign-in failed
+  after the browser step with `Could not reach Backbone`. Update it (see Install).
+  Until you can, this works for one run:
+
+  ```
+  SSL_CERT_FILE=/etc/ssl/cert.pem backbone login
+  ```
+
+- **Windows** needs no workaround: Python on Windows reads the Windows certificate store.
+  When it fails there, the usual cause is a company proxy that intercepts HTTPS; once IT
+  has installed the proxy's root certificate in Windows, the command trusts it too.
+
+**`Could not reach Backbone`.** No answer came back at all: check your connection (and
+any VPN), then try again. `backbone check` tests the connection on its own.
 
 ## Sign out
 
@@ -101,7 +164,7 @@ backbone connect --tenant TID --key PATH \
 ```
 
 The package is not on PyPI, so do not run a bare `uvx backbone`: that would fetch some
-other package of that name. Install it from the git address above.
+other package of that name. Install it as shown under Install.
 
 - The URL defaults to the hosted Backbone address. `--url` (or `BACKBONE_URL`) may
   name only that host or localhost. Any other host must be named again with
@@ -112,3 +175,32 @@ other package of that name. Install it from the git address above.
 - The key file must hold exactly one PKCS#8 (`PRIVATE KEY`, `ENCRYPTED PRIVATE KEY`) or
   `RSA PRIVATE KEY` block.
 - Exit codes: 0 connected, 1 refused or failed, 2 usage.
+
+## Connect Snowflake on this computer only
+
+When your dbt project runs in your own repository, Backbone holds no Snowflake key for you.
+`connect --local` keeps a read-only Snowflake login in this computer's credential store, and
+sends nothing to Backbone. With your own Snowflake user and single sign-on (preferred; your
+browser opens, and no password or token is stored), in one line, the same in zsh and
+PowerShell:
+
+```
+backbone connect --local TID --sso --account ACCOUNT --user USER --warehouse WH --role READ_ONLY_ROLE --dev-database DEV_DB --source-schema DATABASE.SCHEMA
+```
+
+Single sign-on needs a browser on this computer. Over SSH, or with no desktop, use a service
+user. With a read-only service user, give `--key PATH` instead of `--sso`. Use a key made for
+reading only, never the key your dbt runs use.
+
+- **The role is the limit on this login, so use one made only for reading.** The command turns
+  the user's other roles off (Snowflake's secondary roles), so `--role` is all it has.
+  Snowflake's built-in administrator roles are refused by name. Any other role is accepted;
+  the command warns you when it holds more than read privileges, inherits an administrator
+  role, or has grants the command could not read.
+- `--source-schema` names a schema that may be scanned; repeat it for more. The DEV database
+  is never a source. To add one later:
+  `backbone connect --local TID --source-schema DATABASE.SCHEMA`.
+- The login is tried against each source schema and the DEV database first. If one fails,
+  nothing is stored.
+- A computer with no secure credential store is refused; the login is never written to a file.
+- `backbone connect --local TID --remove` deletes the login from this computer.

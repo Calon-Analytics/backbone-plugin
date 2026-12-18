@@ -54,13 +54,18 @@ gh auth setup-git
 
 ## 2. Install the Backbone command line
 
-The command line lives in this repository's `backbone-cli` folder. Install it from there,
-the same in zsh and PowerShell (keep the quotes):
+The command line lives in this repository's `backbone-cli` folder. Copy the repository to
+your computer and install from the copy, the same in zsh and PowerShell (keep the quotes):
 
 ```
-uv tool install "git+https://github.com/Calon-Analytics/backbone-plugin#subdirectory=backbone-cli"
+git clone https://github.com/Calon-Analytics/backbone-plugin "$HOME/backbone-plugin"
+uv tool install --python 3.11 "$HOME/backbone-plugin/backbone-cli" -c "$HOME/backbone-plugin/backbone-cli/constraints.txt"
 backbone --help
 ```
+
+If the `backbone-plugin` folder is already there, do not clone again: run the two lines that
+update the command line, under [Updating](#updating). Keep the folder: the command line is
+installed and updated from it. It holds no secrets.
 
 If `uv` says its tool folder is not on your PATH, run `uv tool update-shell`, reopen the
 terminal and try `backbone --help` again. The plugin runs `backbone` itself each time it
@@ -156,6 +161,28 @@ If your key is encrypted, the command asks for its passphrase. There is no flag 
 token or the passphrase. On Windows a key path such as `C:\Users\you\backbone_key.p8`
 works as it is.
 
+### When your dbt runs in your own repository
+
+Backbone then holds no Snowflake key for you, and you skip the command above. Claude reads
+your Snowflake through a second server, `backbone-warehouse`, which the plugin runs on your
+own computer. It only reads, and it sends nothing to Backbone. What it reads goes into your
+Claude Code session.
+
+Set its login up once, in your own terminal, with your own Snowflake user and single sign-on
+(one line, the same in zsh and PowerShell):
+
+```
+backbone connect --local <tid> --sso --account <account> --user <your user> --warehouse <warehouse> --role <read-only role> --dev-database <TID>_DEV --source-schema <database>.<schema>
+```
+
+- **Use a role made only for reading.** The role is the limit on what this login can reach.
+- Repeat `--source-schema` for each schema that may be scanned.
+- The login stays in your computer's credential store.
+  `backbone connect --local <tid> --remove` deletes it.
+- A source scan made this way stays in your session: it is not saved to Backbone yet.
+
+`backbone-cli/README.md` has the other options, including a read-only service user's key.
+
 ## 6. Build
 
 Inside Claude Code, in this order (`<tid>` is your tenant id):
@@ -205,7 +232,7 @@ Claude Code with SQL.
 ## What the plugin contains
 
 ```
-.claude-plugin/plugin.json    the manifest: the hosted Backbone MCP server and its one setting
+.claude-plugin/plugin.json    the manifest: the two MCP servers and the one setting
 .claude-plugin/marketplace.json   the marketplace "backbone", which lists this plugin
 commands/<name>.md            one file per slash command
 skills/<name>/SKILL.md        one folder per skill
@@ -213,7 +240,9 @@ backbone-cli/                 the Backbone command line (`backbone`), installed 
 ```
 
 Installed, every command and skill is named under the plugin, `backbone-plugin:<name>`, and
-the MCP server is named `backbone`.
+there are two MCP servers: `backbone`, the hosted service, and `backbone-warehouse`, which
+runs `backbone warehouse-mcp` on your computer. If `backbone-warehouse` does not start,
+update the command line (below): older versions do not have it.
 
 ## Updating
 
@@ -227,8 +256,11 @@ claude plugin update backbone-plugin@backbone
 To update the command line, the same in zsh and PowerShell:
 
 ```
-uv tool upgrade backbone
+git -C "$HOME/backbone-plugin" pull --ff-only
+uv tool install --python 3.11 "$HOME/backbone-plugin/backbone-cli" -c "$HOME/backbone-plugin/backbone-cli/constraints.txt" --reinstall
 ```
+
+If you have no `backbone-plugin` folder, run the `git clone` line of step 2 first.
 
 Restart Claude Code after an update.
 

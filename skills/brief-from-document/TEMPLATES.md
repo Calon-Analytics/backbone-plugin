@@ -9,11 +9,11 @@ table or column names anywhere in a pack. Keys, bindings and table names are lef
 - **Tier** says how deep a use case sits in the dependency chain:
   - `single-fact`: reads one fact (one business process recorded at one grain: orders, invoices,
     production runs, stock snapshots).
-  - `shared-grain`: rolls metrics from two or more single-fact use cases onto a common grain (for
-    example product × site × month) so a cross-fact KPI can be computed there. Inventory turns (cost
-    of sales over average stock), DSO and the cash conversion cycle live at this tier.
-  - `derived`: reads a shared-grain use case (or another derived one) and computes on top of it, for
-    example a ratio of two shared-grain KPIs.
+  - `shared-grain`: rolls metrics from one or more other use cases onto a common grain (for example
+    product × site × month) so a cross-fact KPI can be computed there. Inventory turns (cost of sales
+    over average stock), DSO and the cash conversion cycle live at this tier. A use case that reads a
+    shared-grain use case is itself `shared-grain`; it reads a ratio's additive parts and recomputes
+    the ratio, never the ratio itself.
 - **Kind** says how a metric is computed:
   - `sum`, `count`, `distinct count`: an aggregation over the fact.
   - `snapshot`: a balance read at a point in time (stock on hand at month end).
@@ -24,7 +24,11 @@ table or column names anywhere in a pack. Keys, bindings and table names are lef
     its movements listed in Inputs, never separate metrics in separate briefs.
 - **Inputs** names, for a `derived` metric, the metrics of this brief it is computed from; for a
   metric that reads another use case, that use case's metric as `<use_case>.<metric>`, with any
-  offset (`<use_case>.<metric> (prior quarter)`).
+  offset or window (`<use_case>.<metric> (prior quarter)`, `<use_case>.<metric> (last 12 months)`,
+  `<use_case>.<metric> (all time)`), and for a balance how it is read: closing, opening, average,
+  minimum or maximum (`<use_case>.<metric> (closing)`, `(average, last 4 quarters)`).
+- **Date rule**, for a metric read from another use case, is that metric's own date rule: each input
+  keeps its own.
 - **Page is mandatory on every row**: `p. N`, the document's physical page, 1-based.
 
 ---
@@ -37,7 +41,7 @@ table or column names anywhere in a pack. Keys, bindings and table names are lef
 Pack: <pack>
 Use case: <use_case>
 JTBDs: <JTBD name>; <JTBD name>
-Tier: single-fact | shared-grain | derived
+Tier: single-fact | shared-grain
 Depends on: 01-foundation-brief.md, <NN-file> | 01-foundation-brief.md
 Status: ready to plan | waits for <NN-file>[, <NN-file>…] | waits for system: <data need>[, …] (both waits may appear, separated by `; `; list only this brief's own data needs, not those of the briefs it waits for; the foundation brief is never listed as a wait)
 Source pages: p. 4, p. 7–9

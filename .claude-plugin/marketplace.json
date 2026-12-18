@@ -8,8 +8,8 @@
     {
       "name": "backbone-plugin",
       "source": "./",
-      "description": "Backbone agent-driven tenant setup: skills and slash commands that drive configure-to-build through the Backbone MCP server (the hosted service).",
-      "version": "0.5.0"
+      "description": "Backbone agent-driven tenant setup: skills and slash commands that drive configure-to-build through the Backbone MCP server (the hosted service), and a read-only server on your own computer for your Snowflake.",
+      "version": "0.6.0"
     }
   ]
 }

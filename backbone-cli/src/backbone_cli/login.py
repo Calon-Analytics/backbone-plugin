@@ -54,13 +54,23 @@ DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 DONE_TEXT = "Backbone command line is signed in. You can close this tab."
 ERROR_TEXT = "Sign-in did not finish. Return to the terminal."
 NOT_FOUND_TEXT = "Not found."
-EXPIRED = "Sign-in expired or was refused; run backbone login again."
-UNAVAILABLE = "Backbone is unavailable; try again shortly."
-UNREACHABLE = "Could not reach Backbone; check your connection, then run backbone login again."
-TIMED_OUT = "Sign-in did not finish within 5 minutes; run backbone login again."
-BAD_REPLY = "Sign-in failed: Backbone sent an unexpected reply; run backbone login again."
-TOKEN_LIMIT = ("You have 10 active command-line sign-ins; revoke one at {web}/tokens, "
-               "then run backbone login again.")
+#: Every failure names its step (BB-1832): the browser sign-in, or the code exchange
+#: that swaps the browser's one-time code for a token.
+BROWSER_STEP = "Sign-in failed at the browser sign-in: "
+EXCHANGE_STEP = "Sign-in failed at the code exchange: "
+EXPIRED = EXCHANGE_STEP + "the sign-in expired or was refused; run backbone login again."
+UNAVAILABLE = EXCHANGE_STEP + "Backbone is unavailable; try again shortly."
+UNREACHABLE = (EXCHANGE_STEP + "Could not reach Backbone; check your connection, then run "
+               "backbone login again.")
+CERTIFICATE = EXCHANGE_STEP + transport.CERTIFICATE_FAILED
+TIMED_OUT = BROWSER_STEP + "it did not finish within 5 minutes; run backbone login again."
+BAD_REPLY = (EXCHANGE_STEP + "Backbone sent an unexpected reply; run backbone login "
+             "again.")
+TOKEN_LIMIT = (EXCHANGE_STEP + "you have 10 active command-line sign-ins; revoke one at "
+               "{web}/tokens, then run backbone login again.")
+#: exchange_code's status when no HTTP answer came back.
+UNREACHABLE_STATUS = 0
+CERTIFICATE_STATUS = -1
 
 #: No subresources, no referrer, never cached.
 PAGE_HEADERS = {
@@ -244,14 +254,21 @@ def sign_in_url(web: str, port: int, state: str, challenge: str) -> str:
 
 
 def exchange_code(api_origin: str, code: str, verifier: str) -> tuple:
-    """POST the code and verifier. (0, {}) when Backbone cannot be reached."""
+    """POST the code and verifier.
+
+    (CERTIFICATE_STATUS, {}) when the trust store refuses Backbone's certificate, and
+    (UNREACHABLE_STATUS, {}) when Backbone cannot be reached at all.
+    """
     try:
         return transport.post_json(f"{api_origin}{EXCHANGE_PATH}",
                                    {"code": code, "code_verifier": verifier},
                                    EXCHANGE_TIMEOUT_SECONDS, MAX_EXCHANGE_REPLY)
+    except transport.CertificateVerifyFailed:
+        logger.debug("exchange failed: certificate verification")
+        return CERTIFICATE_STATUS, {}
     except (urllib.error.URLError, OSError) as exc:  # URLError text can name the host only
         logger.debug("exchange failed: %s", type(exc).__name__)
-        return 0, {}
+        return UNREACHABLE_STATUS, {}
 
 
 def _signed_in_line(reply: dict, secrets_: list) -> str:
@@ -272,8 +289,8 @@ def finish(status: int, reply: dict, api_origin: str, web: str, secrets_: list,
     """Store the token on success; otherwise print the fixed message for the status."""
     if status != 200:
         messages = {400: EXPIRED, 409: TOKEN_LIMIT.format(web=web), 503: UNAVAILABLE,
-                    0: UNREACHABLE}
-        default = f"Sign-in failed (HTTP {int(status)}); run backbone login again."
+                    UNREACHABLE_STATUS: UNREACHABLE, CERTIFICATE_STATUS: CERTIFICATE}
+        default = f"{EXCHANGE_STEP}HTTP {int(status)}; run backbone login again."
         print(messages.get(status, default), file=err)
         return 1
     token = reply.get("token")

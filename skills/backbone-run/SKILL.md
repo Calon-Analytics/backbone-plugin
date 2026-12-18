@@ -35,7 +35,11 @@ to drop and reload, card #1167, or `replay <satellite> [<satellite> …]`, card
 (`hard_rule_drift`) **HR1** or rule-11 (`sat_payload_drift`) **SP1** finding
 named: each re-reads its latest staging row per key and gains a version only
 where the hashdiff changed. With `replay`,
-`reload-seed` is refused. Optionally `freeze <YYYY-MM-01>` (BB-1384): freeze the tenant's
+`reload-seed` is refused. Optionally `rebuild <model> [<model> …]` (BB-1873):
+rebuild the named **hub or link** models, and everything built on them, from
+staging under the current rules: a hub or link only ever adds rows, so a row an
+earlier, wrong source rule loaded stays until the table is rebuilt. DEV only, at most
+20 models, never with `replay`; a satellite is replayed, not rebuilt. Optionally `freeze <YYYY-MM-01>` (BB-1384): freeze the tenant's
 snapshot balances through that period, on DEV only and never with `replay`. On PROD the
 close run freezes by itself; this is how a DEV freeze is proven or redone. The tenant has already had `/backbone-apply`
 run against it, so its build artefacts exist under
@@ -72,7 +76,8 @@ The skill drives two MCP tools (HTTP-only wrappers, card #581):
    (`tenant_root`) as `repository_path` (ADR-0004 — the service appends the
    tenant id; do NOT pass `{estate root}/{tid}`).
 2. `backbone_run_dbt(tenant_id, repository_id, environment, select,
-   seed_full_refresh, replay)` — wraps `POST /api/vault/dbt/run/{tid}`.
+   seed_full_refresh, replay, freeze_period, full_refresh)` — wraps
+   `POST /api/vault/dbt/run/{tid}`.
    **Synchronous**: it blocks until `dbt seed` + `dbt run` finish and
    returns the full `DbtRunResponse` (`success`, `seed_output`,
    `run_output`, `exit_code`, `error_message`, `log_file`). No polling.
@@ -86,7 +91,13 @@ The skill drives two MCP tools (HTTP-only wrappers, card #581):
    (`{satellite: {status, rows}}`). `freeze_period` (BB-1384) is the period the
    operator named with `freeze`: it is added to `dbt run`'s vars as `backbone_freeze`,
    so each `snapshot_balance_<product>` writes that period's changed cells. Pass it only
-   when the operator named `freeze`.
+   when the operator named `freeze`. `full_refresh=true` (BB-1873) with
+   `select="<models>"` is a **rebuild**: the normal `dbt seed` + `dbt run` first, so
+   staging carries the current rules, then, only if that is green,
+   `dbt run --full-refresh --select <model>+ …`, which drops each named hub or link and
+   everything built on it and reloads them from staging. The backend refuses it on PROD and for any name that is not a hub
+   or link of the current build, and writes who, what and when to the audit log. Pass it
+   only when the operator named `rebuild`.
 
 Do **NOT** shell out to a raw `dbt run` subprocess. The endpoint owns
 path resolution (working→runtime sync, venv, profiles-dir, `--vars`,
@@ -156,7 +167,8 @@ explicit one-line confirmation** before running:
   `<model>`"*. The model is the finding's `table`. These incremental models run green without the change, so the operator
   sees them **before** confirming. With none, say *"no outstanding full refreshes or replays"*.
   A checkpoint, never a stop: the run proceeds on `run` whatever this lists, and this
-  skill never runs a full refresh or adds a replay itself. A gate that cannot be reached
+  skill never runs a full refresh or adds a replay itself: a hub or link listed here is
+  rebuilt only when the operator re-runs with `rebuild <model>`. A gate that cannot be reached
   is reported as *"full-refresh and replay checkpoints unknown"*, not as none.
 
 - **Replay** (only when the operator named `replay`, #1208) — Model count is the
@@ -167,6 +179,18 @@ explicit one-line confirmation** before running:
   1 ms after its high-water mark; history kept; a second replay inserts nothing;
   case- or whitespace-only changes are not picked up"*.
 
+- **Rebuild** (only when the operator named `rebuild`, BB-1873) — one line per model:
+  *"`<model>` and everything built on it will be dropped and rebuilt from staging under
+  the current rules"*. Say: *"the normal run comes first, and a red one stops the
+  rebuild; rows an earlier rule loaded that the current rules reject leave the named
+  models, and so does any key staging no longer holds; satellite rows for a removed key
+  stay as orphans, and so do link rows unless you name the links that carry this hub's
+  key too; a replay removes nothing; the rebuild is written to the audit log with your
+  user ID"*. For a hub that another table feeds through a relationship key that can be
+  blank, add: *"BB-1874 must be released first, or the blank row loads again"*. Model
+  count is the whole normal run, then the named models and everything built on them; Seed
+  count is the normal run's.
+
 - **Freeze** (only when the operator named `freeze`, BB-1384) — say: *"freezes the
   snapshot balances through `<period>`: every cell that changed since the last freeze is
   written once and never updated; a frozen period cannot be unfrozen from here; a
@@ -175,7 +199,9 @@ explicit one-line confirmation** before running:
 Then ask, plainly: *"This will run `dbt seed` + `dbt run` against the DEV
 Snowflake schema for `{tid}` (DML). Reply `run` to proceed, anything
 else to abort."* With `freeze`, add *"and freeze snapshot balances through `<period>`"*. With `replay`, ask instead: *"This will replay `<satellites>`
-against DEV (DML). Reply `run` to proceed."*
+against DEV (DML). Reply `run` to proceed."* With `rebuild`, ask instead: *"This will
+run `dbt seed` + `dbt run`, then drop and rebuild `<models>` and everything built on them in DEV (DML). Reply `run` to
+proceed."*
 
 - Operator replies `run` (or an equally explicit yes) → proceed.
 - Anything else, or no reply → **abort**. Report that nothing was run.
@@ -194,11 +220,12 @@ immediately and surfaces a message naming the next command:
 | Operator does not confirm the DEV run | *"Aborted — nothing was run for `{tid}`."* Stop. |
 | `backbone_create_repository` returns a structured error (`error`/`status`) | Surface it verbatim. Stop. (A failure here means the repo could not be ensured — the run cannot proceed.) |
 | `backbone_run_dbt` returns a structured transport error (`error`/`status` from `http_error_payload`) | Surface it verbatim and tell the user the run could not be dispatched. Stop. (A non-2xx HTTP status is a backend/runtime fault, not a dbt failure.) |
-| `backbone_run_dbt` returns `status: 409` with `detail.code` `hash_scheme_full_refresh_required` or `hash_scheme_unknown` (#832 T1a — the vault was built under a different datavault4dbt hash scheme, or the scheme cannot be read) | Quote `detail.message` verbatim. Stop — **nothing was run**. The remedy is a full refresh, which this skill never does: tell the operator to run the UI **Build (Full Refresh)** (or `POST /api/vault/dbt/run/{tid}` with `"full_refresh": true`). Never retry. |
+| `backbone_run_dbt` returns `status: 409` with `detail.code` `hash_scheme_full_refresh_required` or `hash_scheme_unknown` (#832 T1a — the vault was built under a different datavault4dbt hash scheme, or the scheme cannot be read) | Quote `detail.message` verbatim. Stop — **nothing was run**. The remedy is a full refresh, which this skill never does: tell the operator to run the UI **Build (Full Refresh)** (or `POST /api/vault/dbt/run/{tid}` with `"full_refresh": true` and no `select`). A `rebuild` of named models cannot cross a hash-scheme change either: only the whole vault can. Never retry. |
 | `backbone_run_dbt` returns `status: 422` with `detail.code` `unknown_seed` (#1167 — a `reload-seed` name is not a seed of the build) | Quote `detail.message` verbatim (it names the unknown seed and lists the seeds). Stop — nothing was run. |
 | `backbone_run_dbt` returns `success: false` and `seed_output` says a seed has *"column schema changes that require a full refresh"* (#1167 — the seed's CSV columns changed since it was loaded) | Report a FAIL and name the seed from the message (`Seed '<seed>' has column schema changes …`). Give the exact remedy: *"re-run `/backbone-run {tid} reload-seed <seed>` to drop and reload `<seed>` from its CSV; every other seed loads as usual."* Never retry and never reload a seed by yourself: the operator re-runs, and confirms again. |
 | `backbone_run_dbt` returns `status: 409` with `detail.code` `replay_is_dev_only`, `replay_needs_a_first_run` or `replay_needs_a_green_run` (#1208) | Quote `detail.message` verbatim. Stop — nothing was run. `replay_is_dev_only`: from here a replay runs on DEV only; PROD replays as a release step (accept it in a `/backbone-plan` pass, `replays:`, then `/backbone-approve` carries it, BB-1362). `replay_needs_a_first_run` / `replay_needs_a_green_run`: run a normal `/backbone-run {tid}` first (green), then replay. Never retry. |
 | `backbone_run_dbt` returns `status: 422` with `detail.code` `replay_needs_select`, `replay_with_full_refresh`, `replay_with_seed_reload` or `replay_not_a_satellite` (#1208) | Quote `detail.message` verbatim. Stop — nothing was run. A replay names satellite models only (no tags, paths or graph operators), and never combines with a full refresh or `reload-seed`. |
+| `backbone_run_dbt` returns `status: 409` with `detail.code` `full_refresh_is_dev_only`, or `status: 422` (or a refused run request) with `full_refresh_needs_models`, `full_refresh_with_replay`, `full_refresh_too_many_models`, `full_refresh_not_a_hub_or_link`, `full_refresh_models_need_run` or `full_refresh_not_in_repository_runs`, or an `error` saying full_refresh needs select (BB-1873) | Quote the message verbatim. Stop — nothing was run. A rebuild runs on DEV only (the message says what this tenant's PROD needs instead), names 1–20 hub or link models of the current build by model name only (no tags, paths or graph operators), and never combines with `replay`. Never retry. |
 | A replay FAILs and its output says *"within 1 ms above its high-water mark"* (BB-1362 — a staging row landed inside the replay's stamp window, which no later normal run would read; rows further above the mark no longer refuse, they are left for the next normal run) | Report a FAIL for that satellite: run `/backbone-run {tid}` first, then replay. For a `current_timestamp` binding (#780) a normal run already applied the change, so no replay is needed. |
 | A replay returns `success: false` with some satellites `success` in `replay_rows` (#1208 partial failure) | Report each satellite's line (step 5) and tell the operator to re-run the replay for the failed satellites only; a rerun is idempotent. |
 | `backbone_run_dbt` returns `success: false` (a normal 200 with a dbt-level failure) | This is a **run result**, not a transport fault — report it as a FAIL per the summary section. Do not retry. |
@@ -265,6 +292,12 @@ is the same hard error (redirect to `/backbone-apply <tid>`). Then call
 `backbone_get_build_status(tenant_id)`: `is_building: true` means a build is
 still running, so say *"A build of `<tid>` is still running; run this again when
 it ends"* and stop. A run request would wait for it anyway (see step 4h).
+If the latest build ended in `error` (a failed apply), do not stop and do not
+ask for a green build first: a failed build never replaces the last sealed build
+(ADR-0054), so the run uses the last sealed build. Remember the failed build's
+ID from the status; the report in step 5 names it. If no earlier build was
+sealed, the run is refused `build_not_sealed` (see step 4); that is the only
+case that needs a rebuild.
 
 ### 2. Apply the DML approval gate
 
@@ -304,6 +337,9 @@ When the operator named seeds with `reload-seed`, add
 reload** in the confirmation. Omit `seed_full_refresh` when the operator named no seed.
 When the operator named `replay`, pass `select="<satellites>"` (space-separated) and
 `replay=true`, and no `seed_full_refresh`. Never add `replay` unless the operator named it.
+When the operator named `rebuild`, pass `select="<models>"` (space-separated) and
+`full_refresh=true`, and no `seed_full_refresh`. Never add `full_refresh` unless the
+operator named `rebuild`.
 
 This blocks until `dbt seed` + `dbt run` finish. No polling.
 
@@ -322,8 +358,11 @@ three at a time, and each tenant has a daily allowance of counted run requests
 1. Call `backbone_run_dbt(tenant_id=<tid>)`. Add
    `seed_full_refresh=[<seed>, …]` only for the seeds the operator named with
    `reload-seed`; for a replay pass `replay=true` and
-   `select="<satellites>"` (space-separated), never both. Pass no other
-   `select`.
+   `select="<satellites>"` (space-separated), never both. For a rebuild pass
+   `full_refresh=true` and `select="<models>"` (space-separated): the request runs the
+   normal seed + run, then rebuilds those models; its `result.full_refresh` names the
+   models rebuilt, and a failed rebuild fails the request naming the model. Pass no
+   other `select`.
 2. The answer comes back at once with `run_request_id`, `state`, `place`,
    `wait` and `allowance`. Print one line: *"Run request `<run_request_id>`:
    <wait> (<allowance.used> of <allowance.limit> runs used today)."* A
@@ -368,8 +407,9 @@ three at a time, and each tenant has a daily allowance of counted run requests
    - `build_tree_tampered`: the generated files changed after the build; the
      message names the first file; rebuild with `/backbone-apply <tid>`;
    - `build_not_sealed`: the build has no seal record (it was made before
-     Backbone began sealing builds, or the record is missing), which is not
-     tampering; a rebuild seals it: `backbone_start_build`, or
+     Backbone began sealing builds, the record is missing, or the tenant's
+     first build failed so there is no earlier sealed build to keep), which is
+     not tampering; a rebuild seals it: `backbone_start_build`, or
      `/backbone-apply <tid>`, which ends with one.
    Never retry a refusal yourself.
 
@@ -398,7 +438,11 @@ the tail's **Lineage** line. Report deterministically from the `DbtRunResponse`:
    the seed step's summary. `counts.seeds.selected` of 0 means the build has no
    seeds: say *"no seeds"*; the `NoNodesSelected` line it leaves in `log_tail` is not
    a warning to act on. A count that is `null` was not reported: say so, and never
-   count lines of `log_tail` instead.
+   count lines of `log_tail` instead. When `result.model_errors` is present, name each
+   failed model with its `message`: a generated rule's message (such as M24, a
+   shared-grain spine too long to build), or *"the model failed; see the dbt log"* for
+   any other failure, whose text stays in the log. The other models built; only the
+   failed model's descendants were skipped.
 4. **Pointer** — give the operator `log_file` for the full dbt output.
 5. **Verdict:**
    - PASS → *"The vault for `{tid}` materialised into the DEV schema —
@@ -409,6 +453,12 @@ the tail's **Lineage** line. Report deterministically from the `DbtRunResponse`:
      model(s) + error_message>. See `log_file`. Fix the data / config and
      re-run `/backbone-apply {tid}` (or `/backbone-run {tid}`) once
      resolved."*
+
+   **After a failed apply** (step 1 saw a latest build in `error`) add this line
+   to the verdict, whatever the headline: *"This ran the last sealed build, not
+   the plan as now written. Build `<failed build ID>` failed and was discarded;
+   fix it and run `/backbone-apply {tid}` to bring the build up to the plan."*
+   A run that passes does not prove the new plan.
 
 6. **Lineage** (advisory, never a FAIL) — the line step 6 returned: the
    page's URL and node count, "unchanged", or the lineage stop message.

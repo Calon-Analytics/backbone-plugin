@@ -129,23 +129,35 @@ Reading the document:
      another), DSO and the cash conversion cycle are shared-grain KPIs.
    - One shared-grain use case per common grain and JTBD. Never gather unrelated cross-fact KPIs into
      one "ratios" or "efficiency" brief because they share a source.
-   - When a shared-grain or derived use case needs an input that is already a metric of a
+   - When a shared-grain use case needs an input that is already a metric of a
      single-fact use case in the pack, read it from there (a dotted edge). A single-fact use case never
      reads another use case. Do not take the same quantity from a second source, such as a ledger account, for
      the shared-grain use case.
-   - A KPI computed from other metrics **on the same shared grain** (the cash conversion cycle from
-     receivable, inventory and payable days) is Kind `derived` inside that shared-grain use case,
-     joined by solid edges. It is not a separate brief.
-   - A KPI that reads a shared-grain metric at a different grain, or reads metrics of two different
-     shared-grain use cases, → a `derived` use case. LTV/CAC is a derived metric inside the shared-grain
-     use case when LTV and CAC are both its metrics, and a derived use case when they live in different
-     use cases; either way nothing computed reads it, so it sits at the end of the chain.
+   - A KPI built from other KPIs **on the same shared grain** (the cash conversion cycle = inventory
+     days + receivable days − payable days) is one Kind `derived` metric inside that shared-grain use
+     case. It is computed from the same inputs as those KPIs (stock, cost of sales, receivables,
+     revenue, payables), never from the sibling KPIs themselves, so its edges are the dotted edges from
+     those inputs and no solid edge joins it to its siblings. It is not a separate brief.
+   - A KPI that reads a shared-grain metric at a coarser grain, or reads metrics of two different
+     shared-grain use cases, → another `shared-grain` use case that reads them. There is no "derived
+     use case": a use case that reads a shared-grain use case is itself shared-grain. A ratio is never
+     read by another use case: the reading use case reads its additive parts (margin, spend,
+     customers) and recomputes it. Only sums and counts (and metrics that add or subtract them or
+     multiply one by a number) roll up to a coarser period; a rolling-window or offset sum is read only
+     at its own use case's period. LTV/CAC is a derived metric inside the shared-grain use case when
+     LTV and CAC are both its metrics, and a further shared-grain use case that reads LTV's and CAC's
+     parts (margin, spend, new customers) when they live in different use cases; either way nothing
+     computed reads it, so it sits at the end of the chain.
+   - Each input of a shared-grain use case keeps its own date rule. Its time treatment is one of: the
+     row's own period, an offset (prior quarter), a rolling window (last 12 months) or all time. A
+     balance input (stock, receivables, payables) names how it is read: closing, opening, average,
+     minimum or maximum.
    - A bridge or funnel that rolls a balance forward (opening + movements = closing) is **one**
      use case with one `balance roll-forward` metric; its movements are its inputs, not separate
      briefs.
    - Check: for each KPI, no shallower use case in the pack holds all of its inputs.
-4. **Depth and order.** Foundation = 0; single-fact = 1; shared-grain = 2; derived = 1 + the deepest
-   use case it reads. Build order sorts by depth, then JTBD priority (Q1), then the page of the use
+4. **Depth and order.** Foundation = 0; single-fact = 1; shared-grain = 1 + the deepest use case it
+   reads (2 over single-fact use cases). Build order sorts by depth, then JTBD priority (Q1), then the page of the use
    case's first KPI, then the order you defined them. A use case serving several JTBDs takes the
    highest priority among them; an input-only use case (no KPI of its own) takes the page where its
    quantity is first named. Whether a system is landed does **not** change the order: a brief whose data is
@@ -155,8 +167,9 @@ Reading the document:
      in-scope metric (id `<use_case>__<metric>`, label the metric's name in quotes).
    - **Same-fact edge**, solid `-->`: input metric to derived metric inside one use case. These force
      metrics into the same brief.
-   - **Cross-use-case edge**, dotted `-.->`, labelled with any offset (`-.->|prior quarter|`): a metric
-     of one use case feeding a metric of another. These order the briefs.
+   - **Cross-use-case edge**, dotted `-.->`, labelled with any offset or window
+     (`-.->|prior quarter|`, `-.->|last 12 months|`, `-.->|all time|`): a metric of one use case feeding
+     a metric of another. These order the briefs.
    - Every solid edge joins two nodes of one subgraph; every dotted edge joins different subgraphs;
      every node sits in exactly one subgraph; parked and not-buildable items are not nodes.
    - Each brief's `Depends on:` lists `01-foundation-brief.md` plus exactly the briefs its dotted
@@ -249,8 +262,10 @@ whatever its content: `status: deferred` counts as planned. The foundation brief
 - A new source document is a new pack; its `## Shared with earlier packs` lists every use case it
   shares with an earlier pack, by file.
 - Under `## Risks and prerequisites`, state as a prerequisite to confirm before planning them that
-  shared-grain and derived briefs need a planner that can roll several facts onto one grain. The skill
-  cannot check this itself; do not claim either way.
+  shared-grain briefs need a planner that can roll several facts onto one grain. It arrives in
+  stages: sums and counts in the row's own period; then windows, offsets and all time; then a
+  shared-grain use case that reads another; then balance reads (closing, average), which DSO,
+  inventory turns and the cash conversion cycle need. The skill cannot check which stages are built; do not claim either way.
 - `## Next step` gives the exact command for the first unplanned brief in build order,
   `/backbone-plan <TID> @configs/briefs/<pack>/<file>`. When that is the foundation, give its command,
   then the command and use-case name for the first unplanned use-case brief. For a use-case brief,

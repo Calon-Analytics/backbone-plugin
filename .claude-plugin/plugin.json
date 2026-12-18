@@ -1,10 +1,10 @@
 {
   "name": "backbone-plugin",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": {
     "name": "Calon Analytics"
   },
-  "description": "Backbone agent-driven tenant setup: skills and slash commands that drive configure-to-build through the Backbone MCP server (the hosted service).",
+  "description": "Backbone agent-driven tenant setup: skills and slash commands that drive configure-to-build through the Backbone MCP server (the hosted service), and a read-only server on your own computer for your Snowflake.",
   "userConfig": {
     "backbone_url": {
       "type": "string",
@@ -19,6 +19,12 @@
       "type": "http",
       "url": "${user_config.backbone_url}/mcp",
       "headersHelper": "backbone auth header --mcp"
+    },
+    "backbone-warehouse": {
+      "type": "stdio",
+      "command": "backbone",
+      "args": ["warehouse-mcp"],
+      "env": {"PYTHONPATH": ""}
     }
   }
 }
